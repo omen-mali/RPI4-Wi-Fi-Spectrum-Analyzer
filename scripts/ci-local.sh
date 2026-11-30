@@ -24,7 +24,14 @@
 #              binary's size and the warning count
 #   pi/smoke   the app ran on the Pi and passed scripts/smoke-check.py with
 #              the limits in scripts/ci-thresholds.env. "error" means the Pi
-#              couldn't be reached or the run timed out, not that it failed.
+#              couldn't be reached, or the run timed out or didn't come back
+#              complete, not that the app failed.
+#
+# Exit status: 0 when every check passed, or when the Pi was unreachable
+# (pi/smoke=error) and --release wasn't given; 130 when interrupted (INT, TERM
+# or HUP); otherwise non-zero: 1 for a failed check, a timed out or incomplete
+# Pi run, or a status that couldn't be posted, and gh's own status when
+# publishing the release fails.
 #
 # Run it from a clean checkout of a commit that's on GitHub: the statuses are
 # posted on HEAD's SHA, with your existing gh login. You type the SSH and sudo
@@ -50,6 +57,7 @@ BIN=build/qnx/wifi_spectrum_analyzer
 CM=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-%C" -o ControlPersist=30m)
 
 die() { echo "error: $*" >&2; exit 1; }
+# Prints this file's header comment as the --help text.
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "$0"; }
 
 while [ $# -gt 0 ]; do
@@ -64,7 +72,8 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case "$RUN_SECS" in ''|*[!0-9]*) die "--seconds must be a whole number" ;; esac
+# No leading zero: bash would read 018 as octal in the watchdog's arithmetic.
+case "$RUN_SECS" in ''|*[!0-9]*|0?*) die "--seconds must be a whole number without a leading zero" ;; esac
 [ "$RUN_SECS" -ge 10 ] || die "--seconds must be at least 10"
 [ "$NO_PI" = 1 ] || wsa_require_pi "$PI_ARG"
 
@@ -85,23 +94,25 @@ SHA="$(git rev-parse HEAD)"
 [ -n "$(git branch -r --contains "$SHA" 2>/dev/null)" ] \
     || github_needs "push this commit first: GitHub has no commit to attach a status to"
 
-if [ "$DRY_RUN" = 1 ]; then
-    SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || echo '<owner>/<repo>')"
-    echo ">> Dry run: nothing is posted or published"
-else
-    SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
-fi
+# SLUG is only used to post, which a dry run doesn't do.
+SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)" \
+    || github_needs "gh can't find this repo on GitHub ('gh repo view' failed)"
+[ "$DRY_RUN" = 0 ] || echo ">> Dry run: nothing is posted or published"
 OUT="$REPO/build/ci/$SHA"
 mkdir -p "$OUT"
 : >"$OUT/statuses.txt"
+# Only this run's Pi capture and verdict may be in the report: an earlier
+# run's for the same SHA go first, whichever way this run ends.
+rm -rf "$OUT/pi" "$OUT/deploy.txt" "$OUT/smoke.json" "$OUT/smoke-verdict.txt"
 
 # --release is checked before anything is built, so a bad tag fails fast.
 if [ "$RELEASE" = 1 ]; then
     TAG="$(git describe --exact-match --tags HEAD 2>/dev/null)" \
         || die "--release: HEAD isn't a tag"
     [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--release: tag $TAG isn't vX.Y.Z"
-    REMOTE_SHA="$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)"
-    [ -n "$REMOTE_SHA" ] || REMOTE_SHA="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+    # The peeled "^{}" line (annotated tags) sorts last; a lightweight tag has only one.
+    # An unreachable origin leaves REMOTE_SHA empty, which github_needs judges.
+    REMOTE_SHA="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null | tail -1 | cut -f1 || true)"
     [ "$REMOTE_SHA" = "$SHA" ] || github_needs "--release: push tag $TAG first (GitHub doesn't have it on this commit)"
     NOTES="$OUT/release-notes.md"
     [ -f CHANGELOG.md ] || die "--release: CHANGELOG.md not found"
@@ -128,11 +139,17 @@ fi
 
 # --- Statuses ---------------------------------------------------------------
 PENDING=" "
+POST_FAILED=0
 WATCHDOG=""
 CHILD=""
 
+# Posts one commit status, or in a dry run only prints it, and records it in
+# statuses.txt. A post GitHub rejected is recorded with "(not posted)" and
+# counted in POST_FAILED, which makes the run exit 1. PENDING lists contexts
+# left pending, for on_exit to close; a final state takes its context off
+# even when the post failed, so on_exit doesn't report it as interrupted.
 post() {  # context state description
-    local desc="${3//$HOME/~}"
+    local desc="${3//$HOME/~}" note=""
     desc="${desc:0:140}"
     if [ "$DRY_RUN" = 1 ]; then
         echo ">> [dry run, not posted] $1: $2 ($desc)"
@@ -140,9 +157,12 @@ post() {  # context state description
             -f description="$desc" >/dev/null; then
         echo ">> $1: $2 ($desc)"
     else
-        echo "warning: couldn't post $1=$2" >&2
+        echo "warning: couldn't post $1=$2 ($desc)" >&2
+        POST_FAILED=$((POST_FAILED + 1))
+        note=" (not posted)"
+        [ "$2" != pending ] || return 0
     fi
-    printf '%s\t%s\t%s\n' "$1" "$2" "$desc" >>"$OUT/statuses.txt"
+    printf '%s\t%s\t%s%s\n' "$1" "$2" "$desc" "$note" >>"$OUT/statuses.txt"
     if [ "$2" = pending ]; then
         PENDING="$PENDING$1 "
     else
@@ -150,30 +170,47 @@ post() {  # context state description
     fi
 }
 
+# Sends a signal (default TERM) to a process and its direct children,
+# ignoring any that are gone. The children are listed first, so they're found
+# even if the parent exits at once. The parent is signalled first, so a
+# script that traps the signal exits from its trap instead of carrying on
+# when its foreground child dies.
+kill_tree() {  # pid [signal]
+    local kids
+    kids="$(pgrep -P "$1" 2>/dev/null || true)"
+    kill "-${2:-TERM}" "$1" 2>/dev/null || true
+    # shellcheck disable=SC2086  # one pid per word
+    [ -z "$kids" ] || kill "-${2:-TERM}" $kids 2>/dev/null || true
+}
+
+# Stops a running Pi command and its watchdog, closes any status still pending
+# as "error", and turns a clean exit into 1 when a status wasn't delivered.
 on_exit() {
     local rc=$?
-    if [ -n "$CHILD" ]; then
-        pkill -TERM -P "$CHILD" 2>/dev/null || true
-        kill -TERM "$CHILD" 2>/dev/null || true
-    fi
-    if [ -n "$WATCHDOG" ]; then
-        pkill -P "$WATCHDOG" 2>/dev/null || true
-        kill "$WATCHDOG" 2>/dev/null || true
-    fi
+    [ -z "$CHILD" ] || kill_tree "$CHILD"
+    [ -z "$WATCHDOG" ] || kill_tree "$WATCHDOG"
     local ctx
     for ctx in $PENDING; do
         post "$ctx" error "ci-local interrupted"
     done
+    if [ "$POST_FAILED" -gt 0 ]; then
+        echo "error: $POST_FAILED status(es) not posted; GitHub doesn't show this run's result" >&2
+        [ "$rc" != 0 ] || rc=1
+    fi
     echo ">> Report: $OUT"
     exit "$rc"
 }
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
 
-# Runs a command with a time limit; returns 124 if the limit hit. macOS has no
-# timeout(1), so a background watchdog kills the command and its children.
-# Its stdin is passed on explicitly: a background job's stdin is otherwise
-# /dev/null, and the SSH and sudo password prompts need the terminal.
+# Runs a command with a time limit; returns 124 if the limit stopped it.
+# macOS has no timeout(1), so a background watchdog sends TERM to the command
+# and its children at the limit, and KILL if they're still there
+# TIMEOUT_GRACE seconds later (the TERM lets measure-timing.sh restore
+# wpa_supplicant's priority first). Its stdin is passed on explicitly: a
+# background job's stdin is otherwise /dev/null, and the SSH and sudo
+# password prompts need the terminal.
+TIMEOUT_GRACE=30
 run_with_timeout() {  # seconds command...
     local secs="$1" pid rc=0
     shift
@@ -181,19 +218,25 @@ run_with_timeout() {  # seconds command...
     "$@" 0<&0 &
     pid=$!
     CHILD=$pid
-    ( sleep "$secs"; touch "$OUT/.timed-out"; pkill -TERM -P "$pid"; kill -TERM "$pid" ) \
-        2>/dev/null &
+    # Killing the watchdog's sleep below stops it before it marks or signals.
+    ( sleep "$secs" || exit
+      touch "$OUT/.timed-out"
+      kill_tree "$pid"
+      sleep "$TIMEOUT_GRACE" || exit
+      kill_tree "$pid" KILL ) 2>/dev/null &
     WATCHDOG=$!
     wait "$pid" || rc=$?
     CHILD=""
-    pkill -P "$WATCHDOG" 2>/dev/null || true
-    kill "$WATCHDOG" 2>/dev/null || true
+    kill_tree "$WATCHDOG"
     wait "$WATCHDOG" 2>/dev/null || true
     WATCHDOG=""
-    if [ -e "$OUT/.timed-out" ]; then
+    # A command that finished on its own at the limit isn't a timeout: only a
+    # signal death (status above 128) after the marker is.
+    if [ -e "$OUT/.timed-out" ] && [ "$rc" -gt 128 ]; then
         rm -f "$OUT/.timed-out"
         return 124
     fi
+    rm -f "$OUT/.timed-out"
     return "$rc"
 }
 
@@ -217,18 +260,25 @@ if [ "$NO_PI" = 0 ]; then
     post pi/smoke pending "running on the Pi"
     if ! ssh -o BatchMode=no -o ConnectTimeout=5 "${CM[@]}" "$PI" true; then
         post pi/smoke error "Pi unreachable"
+        # Not a failed build, unless a release that needs the smoke run was asked for.
+        [ "$RELEASE" = 0 ] || die "--release: the Pi was unreachable, not publishing (use --no-pi to release without the smoke run)"
         exit 0
     fi
     if ! scripts/deploy.sh "$PI" 2>&1 | tee "$OUT/deploy.txt"; then
         post pi/smoke failure "deploy.sh failed"
         exit 1
     fi
-    # measure-timing.sh puts wpa_supplicant's priority back itself.
+    # measure-timing.sh restores wpa_supplicant's priority itself, also when
+    # the watchdog stops it.
+    limit=$((RUN_SECS + CI_PI_OVERHEAD))
     rc=0
-    run_with_timeout "$CI_PI_TIMEOUT" \
+    run_with_timeout "$limit" \
         env MEASURE_LOCAL_DIR="$OUT/pi" scripts/measure-timing.sh "$PI" "$RUN_SECS" 0 smoke || rc=$?
     if [ "$rc" = 124 ]; then
-        post pi/smoke error "Pi run timed out after ${CI_PI_TIMEOUT}s"
+        post pi/smoke error "Pi run timed out after ${limit}s"
+        exit 1
+    elif [ "$rc" != 0 ]; then
+        post pi/smoke error "Pi run failed (exit $rc), see $OUT/pi"
         exit 1
     fi
     verdict="$(python3 scripts/smoke-check.py --seconds "$RUN_SECS" --p99-max-ms "$CI_WAKE_P99_MAX_MS" \
@@ -242,8 +292,8 @@ fi
 
 # --- release ----------------------------------------------------------------
 if [ "$RELEASE" = 1 ]; then
-    # A binary that failed on the Pi isn't published. --no-pi skips the check.
-    [ "$SMOKE" != failure ] || die "--release: pi/smoke failed, not publishing"
+    # Only a binary that passed on the Pi is published (--no-pi skips the check).
+    [ "$NO_PI" = 1 ] || [ "$SMOKE" = success ] || die "--release: pi/smoke didn't pass ($SMOKE), not publishing"
     ASSET="$OUT/$ASSET_NAME"
     EULA_ASSET="$OUT/QNX-DEMO-EULA.txt"
     cp "$BIN" "$ASSET"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs on the Pi (QNX ksh). Captures analyzer logs for timing analysis.
 #
-# Usage: [WSA_IFACE=bcm0] [WSA_COUNTRY=XX] sh measure-remote.sh [seconds_per_phase] [ncpu] [profile]
+# Usage: [WSA_IFACE=bcm0] [WSA_COUNTRY=XX] [WSA_RUN_ID=id] sh measure-remote.sh [seconds_per_phase] [ncpu] [profile]
 #
 # The app runs with "-i $WSA_IFACE" (default bcm0) and, when WSA_COUNTRY is
 # set, "-c $WSA_COUNTRY". Otherwise with its built-in country default.
@@ -20,7 +20,8 @@
 # A changed wpa_supplicant priority is restored to WPA_DEFAULT_PRIO after the
 # phase and on any exit path.
 #
-# Output: ~/measure/<timestamp>/{env.txt,<phase>.log,<phase>.pidin.txt,...}
+# Output: ~/measure/<run>/{env.txt,<phase>.log,<phase>.pidin.txt,...}, where
+# <run> is WSA_RUN_ID (scripts/measure-timing.sh sets it) or a timestamp.
 
 DUR=${1:-600}
 NCPU=${2:-4}
@@ -29,7 +30,8 @@ APP=$HOME/bin/wifi-analyzer
 APP_ARGS_BASE="-i ${WSA_IFACE:-bcm0}${WSA_COUNTRY:+ -c $WSA_COUNTRY}"
 WPA_NAME=wpa_supplicant-2.11
 WPA_DEFAULT_PRIO=10r
-OUT=$HOME/measure/$(date +%Y%m%d-%H%M%S)
+RUN_ID=${WSA_RUN_ID:-$(date +%Y%m%d-%H%M%S)}
+OUT=$HOME/measure/$RUN_ID
 LOADPIDS=""
 KEEPALIVE=""
 WPA_CHANGED=""
@@ -38,6 +40,9 @@ case "$DUR" in
     ''|*[!0-9]*) echo "error: seconds_per_phase must be an integer"; exit 2 ;;
 esac
 [ "$DUR" -ge 10 ] || { echo "error: seconds_per_phase must be >= 10"; exit 2; }
+case "$RUN_ID" in
+    ''|*[!0-9A-Za-z-]*) echo "error: WSA_RUN_ID must be letters, digits and '-'"; exit 2 ;;
+esac
 
 case "$PROFILE" in
     default|followup|smoke) ;;

@@ -222,10 +222,18 @@ Must run from a clean checkout of a commit that's on GitHub (it refuses otherwis
 | --- | --- | --- |
 | `host` | every hosted job passed | at least one hosted job failed |
 | `qnx/build` | `scripts/qnx-build.sh clean` built the binary (size and warning count in the description) | `ci-local.sh` was interrupted |
-| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable or the run timed out, which isn't a failed build |
+| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
 
 The full report (build output, the Pi's logs, the verdict) goes to `build/ci/<sha>/`. Nothing under
-`build/` is committed.
+`build/` is committed. A rerun on the same commit replaces the earlier Pi capture, so a verdict is
+always about this run. The Pi run may take `--seconds` plus `CI_PI_OVERHEAD` (in
+`scripts/ci-thresholds.env`) before it's stopped, and wpa_supplicant's priority is restored even then.
+
+`ci-local.sh` exits 0 when every check passed, or when the Pi was unreachable without `--release`. It
+exits:
+-  `1` when a check failed, the Pi run timed out or came back incomplete, or a status couldn't be
+posted to GitHub
+- `130` when interrupted, and with gh's status when publishing a release fails.
 
 Note: `pi/smoke` is reported but not required, so a merge doesn't wait on the Pi being plugged in.
 
@@ -235,7 +243,7 @@ Tag `main` with `vX.Y.Z`, equal to `project(VERSION)` in `CMakeLists.txt`, add a
 to `CHANGELOG.md`, and push both. Then `scripts/ci-local.sh --release` builds the binary for that tag
 and attaches it to the GitHub Release as `wifi_spectrum_analyzer-vX.Y.Z-qnx800-aarch64le`, with the
 changelog section as its notes, and attaches the QNX demonstration EULA beside it (see
-[License](#license)). It won't publish a binary whose `pi/smoke` failed.
+[License](#license)). It publishes only a binary whose `pi/smoke` passed (or with `--no-pi`).
 
 Add `--dry-run` to try any of this without touching GitHub: everything is built and run, but no
 status is posted and nothing is published. The script prints what it would post and leaves the

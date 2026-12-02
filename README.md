@@ -179,7 +179,7 @@ and scan events from `tests/fixtures/`. Nothing needs the Pi or the QNX SDP.
 ```bash
 scripts/host-test.sh                 # gcc, no sanitizer
 scripts/host-test.sh clang asan      # [gcc|clang] [asan|tsan|none]
-python3 -m unittest discover -s tests/scripts   # the Python scripts' tests
+python3 -m unittest discover -s tests/scripts   # the Python scripts, and ci-local.sh against stubs
 ```
 
 On Linux the build runs natively and needs cmake, ninja and the compiler. On macOS the script re-runs
@@ -197,7 +197,7 @@ builds in `build/host-<cc>-<san>/`.
 | `build-test` | the host tests with gcc and with clang |
 | `sanitizers` | clang with ASan+UBSan, and with TSan |
 | `static` | cppcheck on `src/`, and clang-tidy (`.clang-tidy`) on the host-build sources |
-| `scripts` | shellcheck on `scripts/*.sh`, and the Python tests |
+| `scripts` | shellcheck on `scripts/*.sh`, and the Python tests (including `ci-local.sh`'s gates, run against stubs) |
 | `version` | on `v*` tags only: the tag must equal `project(VERSION)` in `CMakeLists.txt` |
 | `host` | passes only if all of the above did (this is the required check) |
 

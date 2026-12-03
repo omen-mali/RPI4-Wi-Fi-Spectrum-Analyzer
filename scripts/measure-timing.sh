@@ -24,14 +24,14 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 wsa_load_local_env
 wsa_require_pi "${1:-}"
 HOST="$PI"
-IFACE="${WSA_IFACE:-bcm0}"
-COUNTRY="${WSA_COUNTRY:-}"
-# Both end up in a remote command line, so only plain names get through.
-[[ "$IFACE" =~ ^[A-Za-z0-9]+$ ]] || { echo "WSA_IFACE '$IFACE' isn't an interface name" >&2; exit 2; }
-[[ -z "$COUNTRY" || "$COUNTRY" =~ ^[A-Z0-9]{2}$ ]] || { echo "WSA_COUNTRY '$COUNTRY' isn't a two-letter code" >&2; exit 2; }
+wsa_app_settings
 DUR="${2:-600}"
 NCPU="${3:-4}"
 PROFILE="${4:-default}"
+# Every value here is pasted into the remote command line, so each is checked.
+# No leading zero either: bash would read 08 as octal in the arithmetic below.
+case "$DUR" in ''|*[!0-9]*|0?*) echo "error: seconds_per_phase '$DUR' isn't a whole number without a leading zero" >&2; exit 2 ;; esac
+case "$NCPU" in ''|*[!0-9]*|0?*) echo "error: ncpu '$NCPU' isn't a whole number without a leading zero" >&2; exit 2 ;; esac
 case "$PROFILE" in default) NPHASES=2 ;; followup) NPHASES=3 ;; smoke) NPHASES=1 ;; *) echo "unknown profile $PROFILE" >&2; exit 2 ;; esac
 CM=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-%C" -o ControlPersist=30m)
 
@@ -58,7 +58,7 @@ RUN="measure/$RUN_ID"
 echo ">> Running '$PROFILE' capture $RUN_ID: $NPHASES phases x ${DUR}s (about $(( (NPHASES * DUR + 30) / 60 )) min)"
 # The remote "| tee" hides the script's exit status, so it's kept in a file.
 # The remote output is kept in ~/measure/<run>.out to diagnose early exits.
-ssh -t "${CM[@]}" "$HOST" "(WSA_IFACE=$IFACE WSA_COUNTRY=$COUNTRY WSA_RUN_ID=$RUN_ID sh ~/bin/measure-remote.sh $DUR $NCPU $PROFILE; echo \$? >~/$RUN.rc) 2>&1 | tee ~/$RUN.out" \
+ssh -t "${CM[@]}" "$HOST" "(WSA_IFACE=$WSA_IFACE WSA_COUNTRY=$WSA_COUNTRY WSA_RUN_ID=$RUN_ID sh ~/bin/measure-remote.sh $DUR $NCPU $PROFILE; echo \$? >~/$RUN.rc) 2>&1 | tee ~/$RUN.out" \
     || echo "warning: the SSH session for the capture exited with status $?, fetching anyway" >&2
 # shellcheck disable=SC2029  # expanded on the client, by design
 REMOTE_RC="$(ssh "${CM[@]}" "$HOST" "cat ~/$RUN.rc 2>/dev/null")" || REMOTE_RC=""

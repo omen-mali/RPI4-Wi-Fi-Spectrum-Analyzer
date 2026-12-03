@@ -41,12 +41,13 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO"
 # shellcheck source=scripts/ci-thresholds.env
 . "$REPO/scripts/ci-thresholds.env"
 # shellcheck source=scripts/local-env.sh
 . "$REPO/scripts/local-env.sh"
+# Loaded from the caller's directory, so relative paths there mean what they said.
 wsa_load_local_env
+cd "$REPO"
 
 PI_ARG=""
 RUN_SECS=60

@@ -27,7 +27,6 @@ DUR=${1:-600}
 NCPU=${2:-4}
 PROFILE=${3:-default}
 APP=$HOME/bin/wifi-analyzer
-APP_ARGS_BASE="-i ${WSA_IFACE:-bcm0}${WSA_COUNTRY:+ -c $WSA_COUNTRY}"
 WPA_NAME=wpa_supplicant-2.11
 WPA_DEFAULT_PRIO=10r
 RUN_ID=${WSA_RUN_ID:-$(date +%Y%m%d-%H%M%S)}
@@ -115,6 +114,12 @@ set_wpa_prio "$WPA_DEFAULT_PRIO"
 run_phase() {
     name=$1; load=$2; wpa_prio=$3
     shift 3
+    # The app's arguments stay separate words and are never parsed by another
+    # shell, so nothing in WSA_IFACE or WSA_COUNTRY can run as root.
+    if [ -n "${WSA_COUNTRY:-}" ]; then
+        set -- -c "$WSA_COUNTRY" "$@"
+    fi
+    set -- -i "${WSA_IFACE:-bcm0}" "$@"
     echo ">> phase '$name' for ${DUR}s (load=$load wpa=$wpa_prio args='$*') ($(date))"
 
     if [ "$wpa_prio" != "-" ]; then
@@ -126,7 +131,10 @@ run_phase() {
         sleep 2
     fi
 
-    sudo -n sh -c "exec $APP $APP_ARGS_BASE $* >$OUT/$name.log 2>&1" &
+    # The log is written by this shell, so it belongs to the login user like
+    # the other files here.
+    # shellcheck disable=SC2024
+    sudo -n "$APP" "$@" >"$OUT/$name.log" 2>&1 &
     app=$!
     sleep 8
     # Thread priorities/policies as actually applied (e.g. 15f, 10r).

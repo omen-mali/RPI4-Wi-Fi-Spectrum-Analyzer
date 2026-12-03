@@ -21,8 +21,9 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/local-env.sh
 . "$REPO/scripts/local-env.sh"
 wsa_load_local_env
-SDP="${QNX_SDP_DIR:-$HOME/qnx800}"
-QNXCFG="${QNX_CONFIG_DIR:-$HOME/.qnx}"
+# A relative path in local.env is taken from that file's directory.
+SDP="$(wsa_local_path "${QNX_SDP_DIR:-$HOME/qnx800}")"
+QNXCFG="$(wsa_local_path "${QNX_CONFIG_DIR:-$HOME/.qnx}")"
 IMAGE="${QNX_BUILD_IMAGE:-qnx800-build:latest}"
 BUILD_TYPE="${BUILD_TYPE:-RelWithDebInfo}"
 RUNTIME="${CONTAINER_RUNTIME:-}"

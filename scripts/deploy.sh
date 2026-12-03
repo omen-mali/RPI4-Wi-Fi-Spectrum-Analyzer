@@ -17,7 +17,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 wsa_load_local_env
 wsa_require_pi "${1:-}"
 TARGET="$PI"
-SDP="${QNX_SDP_DIR:-$HOME/qnx800}"
+wsa_app_settings
+SDP="$(wsa_local_path "${QNX_SDP_DIR:-$HOME/qnx800}")"
 BUILD="$REPO/build/qnx"
 BIN="$BUILD/wifi_spectrum_analyzer"
 
@@ -70,4 +71,4 @@ case "$WPALIB_HOST" in
         ;;
 esac
 
-echo ">> Done. On the Pi:  sudo ~/bin/wifi-analyzer -i ${WSA_IFACE:-bcm0}${WSA_COUNTRY:+ -c $WSA_COUNTRY}"
+echo ">> Done. On the Pi:  sudo ~/bin/wifi-analyzer -i $WSA_IFACE${WSA_COUNTRY:+ -c $WSA_COUNTRY}"

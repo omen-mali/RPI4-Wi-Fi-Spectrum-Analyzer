@@ -1,0 +1,53 @@
+# QNX target notes
+
+What the QNX 8.0 Quick Start image for the Raspberry Pi 4 (developed against 8.0.5) does that
+isn't obvious from its documentation, found while bringing the analyzer up on it. Setup steps are
+in the [README](../README.md#deploying-to-the-raspberry-pi).
+
+## Boot files are copied only when newer
+
+At boot, `/system/bin/copy_settings.sh` copies `/boot/network` and `/boot/wpa_supplicant.conf` into
+`/data/var/etc/settings/`, which is what the system actually reads, **only if the `/boot` file is
+newer** (`-nt`). An edit whose FAT timestamp is older than the data-partition copy, for example one
+made on a machine with a wrong clock, is ignored on every boot. From `network` it keeps only
+`HOSTNAME`, `IP_ADDR` and `TIME_SERVERS`.
+
+Symptom: the analyzer warns that wpa_supplicant has no country although `/boot/wpa_supplicant.conf`
+has `country=`, and `GET country` returns `FAIL`. Check and fix:
+
+```bash
+sudo grep -E '^country' /data/var/etc/settings/wpa_supplicant.conf   # the live copy
+sudo touch /boot/wpa_supplicant.conf                                  # then reboot
+```
+
+## Networking
+
+- io-sock runs the `genet` Ethernet and `qwdi_dhd_sdio-2_11-rpi4` Wi-Fi drivers. The Wi-Fi interface
+  is `bcm0`, not `wlan0`.
+- The image's startup sets the hostname to `qnxpi` after network init, which may override `HOSTNAME`
+  from `/boot/network` (#13).
+- `<hostname>.local` needs mDNS on the network. A phone hotspot may not pass it, so use the Pi's
+  address there. To find it, check the phone's list of connected devices, or scan the hotspot's
+  subnet for port 22 and match the SSH host key against your `~/.ssh/known_hosts`.
+- The Pi joins only networks listed in `wpa_supplicant.conf`. Away from those, a phone hotspot set
+  to the same SSID and passphrase as one of them works without editing the card. A second
+  `network={}` block is the cleaner fix.
+
+## wpa_supplicant
+
+- `wpa_supplicant-2.11` runs at priority 10r with `ctrl_interface=/var/run/wpa_supplicant`, whose
+  sockets are root-only.
+- The image has no `libwpactrl` and no `wpa_cli`. The SDP ships both for aarch64le,
+  `scripts/deploy.sh` copies the library.
+- `SCAN_RESULTS` replies stop at 4096 bytes, about 50-60 APs (#12).
+
+## Timing and processes
+
+- The system tick is 1 ms. `ClockPeriod()` is read-only on QNX 8, the tick can only be set at boot
+  (`procnto -C`).
+- Sub-tick wakes need `TimerTimeout()` with `TIMER_TOLERANCE` and `_NTO_TIMEOUT_NANOSLEEP`, and the
+  `PROCMGR_AID_HIGH_RESOLUTION_TIMER` ability.
+- `slay` doesn't exit 0 on success, so don't test its status. `slay -P 14r <name>` changes a running
+  process's priority until it restarts.
+- sshd drops a password prompt that's left waiting, so scripts that log in to the Pi need someone
+  at the terminal.

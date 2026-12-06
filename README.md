@@ -24,6 +24,8 @@ main.c                     Startup, signal handling, thread orchestration
 
 The scanner and analyzer communicate through a shared `scan_buffer_t` protected by a POSIX mutex with `PTHREAD_PRIO_INHERIT`. A condition variable signals the analyzer when new data is ready.
 
+Why it's built this way (schedule, logger, priorities, tests and CI) is in [docs/DESIGN.md](docs/DESIGN.md).
+
 ## Prerequisites
 
 ### Host Machine (Development)
@@ -96,7 +98,9 @@ sets `LD_LIBRARY_PATH`.
 Flash the Quick Start image (`.img`) to the whole card with Raspberry Pi Imager or balenaEtcher.
 The card gets a FAT boot partition (`QNX_RPI4`) plus QNX6 system and data partitions.
 
-Then edit these files on the boot partition before first boot. At boot they're copied into `/data/var/etc/settings/`.
+Then edit these files on the boot partition before first boot. At boot, `network` and
+`wpa_supplicant.conf` are copied into `/data/var/etc/settings/`, but only when the `/boot` copy is
+newer (see [docs/QNX-TARGET.md](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)).
 
 | File | Purpose |
 | --- | --- |
@@ -109,6 +113,7 @@ Eject the card cleanly on **macOS** *specifically*; an unclean eject can truncat
 ### 2. Connect
 
 - **SSH:** `ssh qnxuser@<hostname>.local` or `ssh qnxuser@<PI_IP>`. The default password is `qnxuser`; change it with `passwd`.
+  `.local` names need mDNS, which a phone hotspot may not pass ([finding the Pi](docs/QNX-TARGET.md#networking)).
 - **Serial console:** 3.3 V USB-TTL cable, adapter RX to pin 8 (GPIO14), adapter TX to pin 10 (GPIO15),
   GND to pin 6, VCC not connected. 115200 8N1, e.g. `screen /dev/tty.usbserial-XXXX 115200`.
   The console is a root shell on `/dev/ser1`.
@@ -166,7 +171,7 @@ The application logs to stderr. Press `Ctrl+C` to stop.
 | `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | Too many APs nearby; wpa_supplicant truncates `SCAN_RESULTS` at about 50-60 entries. |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
 | `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 5 s (longer without `country=`), so keep the period well above that. |
-| `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. |
+| `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
 
 ## Testing and CI
 
@@ -254,7 +259,8 @@ release assets and notes in `build/ci/<sha>/`, and the commit and tag needn't be
 ### Adding a test fixture
 
 Fixtures are committed, so they must not contain real network names, BSSIDs, IP or MAC addresses.
-Captures must be anonymized before they are added:
+Captures must be anonymized before they are added, and a sample that looks made up should be checked
+against your own captures rather than assumed synthetic:
 
 ```bash
 # on the Pi:  wpa_cli -i bcm0 scan_results > scan.txt
@@ -283,6 +289,9 @@ result by eye before committing it.
 ├── .github/                          Hosted CI (host.yml, codeql.yml) and Dependabot
 ├── local.env.example                 Template for setup-specific settings (local.env)
 ├── CHANGELOG.md                      Changes per release
+├── docs/
+│   ├── DESIGN.md                     Why it's built this way
+│   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
 ├── scripts/

@@ -2,8 +2,9 @@
 
 All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/) (while the version is 0.x, a minor bump may break
-things). Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
+[Semantic Versioning](https://semver.org/) as the README's
+[Versioning](README.md#versioning) applies it (before 1.0.0, a minor bump could break things).
+Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 

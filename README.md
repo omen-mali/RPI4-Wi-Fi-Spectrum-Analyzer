@@ -242,6 +242,27 @@ posted to GitHub
 
 `pi/smoke` is reported but not required, so a merge doesn't wait on the Pi being plugged in.
 
+### Versioning
+
+Versions are `MAJOR.MINOR.PATCH` ([Semantic Versioning](https://semver.org/)). The number says
+what upgrading asks of you, and isn't necessarily indicative of how big the change was. What it protects:
+
+- the app's options, defaults, regulatory tables and log line format
+- the documented scripts: their names, options, `local.env` keys and release asset names
+- what the target needs: QNX version, `/boot` settings, root abilities
+
+| Bump | When | Examples |
+| --- | --- | --- |
+| Major: **X**.0.0 | An existing setup has to change, or the same command now gives results that mean something else: something above is removed or renamed, a default changes meaning, or the target needs something new. | 1.0.0: scans run on a fixed 10 s period instead of 5 s after the last one ended, and `deploy.sh` lost its built-in Pi |
+| Minor: x.**Y**.0 | Something new or noticeably different that existing setups can ignore: an option, script, `local.env` key, table, log field or test/CI capability, a default that needs no action, or a deprecation. | making `-T` the default (#14) |
+| Patch: x.y.**Z** | It now does what the docs already say, or nothing above changes: fixes, performance, build, docs, refactors, tests. | warning-free build (#9), the 4096-byte cap (#12) |
+
+The version changes once, in the release commit. Until then, each PR adds its entry under
+`[Unreleased]` in `CHANGELOG.md`, starting it with `**Breaking:**` if it's major. `Removed` entries
+always are. Changes to CI, tests or docs that touch nothing above need no entry. At release, any
+breaking entry makes it major, otherwise any `Added`, `Changed` or `Deprecated` entry makes it minor,
+otherwise it's a patch.
+
 ### Releases
 
 Tag `main` with `vX.Y.Z`, equal to `project(VERSION)` in `CMakeLists.txt`, add a `## [X.Y.Z]` section

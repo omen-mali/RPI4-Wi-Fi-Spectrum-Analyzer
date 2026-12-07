@@ -34,4 +34,20 @@ uint8_t scan_freq_to_channel(uint16_t freq_mhz);
 /** @return BAND_5_GHZ for 5000 MHz and above, otherwise BAND_2_4_GHZ. */
 wifi_band_t scan_freq_to_band(uint16_t freq_mhz);
 
+/**
+ * @brief Parse a STATUS reply (key=value lines) in place into @p out.
+ *
+ * Reads wpa_state, bssid, ssid and freq. @p out is zeroed first, so a FAIL
+ * or unknown reply leaves it zeroed.
+ */
+void scan_parse_status(char *reply, link_info_t *out);
+
+/**
+ * @brief Parse a SIGNAL_POLL reply in place into @p out.
+ *
+ * Sets rssi_dbm and linkspeed_mbps, and has_signal only when RSSI parsed.
+ * Other fields are left alone.
+ */
+void scan_parse_signal_poll(char *reply, link_info_t *out);
+
 #endif /* WIFI_SPECTRUM_SCAN_PARSE_H */

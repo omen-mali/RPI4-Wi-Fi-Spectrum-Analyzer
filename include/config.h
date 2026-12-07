@@ -100,6 +100,23 @@ typedef struct {
     wifi_band_t band;               /**< Band this AP operates on */
 } scan_result_t;
 
+/** wpa_state buffer; the longest state, INTERFACE_DISABLED, needs 19. */
+#define WPA_STATE_MAX     24
+
+/**
+ * @brief The AP the radio is associated with, from STATUS and SIGNAL_POLL.
+ */
+typedef struct {
+    int      connected;                 /**< wpa_state COMPLETED and a bssid */
+    char     wpa_state[WPA_STATE_MAX];
+    char     bssid[BSSID_STR_LEN];
+    char     ssid[MAX_SSID_LEN];        /**< wpa_supplicant's escaped text */
+    uint16_t freq_mhz;
+    int      has_signal;                /**< SIGNAL_POLL gave an RSSI */
+    int16_t  rssi_dbm;
+    uint16_t linkspeed_mbps;
+} link_info_t;
+
 /**
  * @brief Container for a complete scan cycle's results.
  *
@@ -113,6 +130,10 @@ typedef struct {
     scan_result_t entries[MAX_SCAN_RESULTS]; /**< Fixed-size result buffer */
     size_t        count;                     /**< Number of valid entries */
     uint64_t      timestamp_ns;              /**< Scan completion time (CLOCK_MONOTONIC) */
+    uint64_t      cycle;                     /**< Schedule slot this scan ran in */
+    uint32_t      scan_ms;                   /**< SCAN request to results event */
+    int           truncated;                 /**< Reply near wpa_supplicant's 4096-byte cap */
+    link_info_t   link;                      /**< Association when the scan finished */
 } scan_buffer_t;
 
 /* =========================================================================

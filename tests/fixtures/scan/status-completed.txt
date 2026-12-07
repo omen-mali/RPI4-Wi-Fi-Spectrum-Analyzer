@@ -1,0 +1,8 @@
+bssid=02:00:00:00:00:06
+freq=2462
+ssid=net-06
+id=0
+mode=station
+key_mgmt=WPA2-PSK
+wpa_state=COMPLETED
+address=02:00:00:00:00:99

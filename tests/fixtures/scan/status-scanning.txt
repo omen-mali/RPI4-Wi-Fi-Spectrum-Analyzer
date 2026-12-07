@@ -1,0 +1,2 @@
+wpa_state=SCANNING
+address=02:00:00:00:00:99

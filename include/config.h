@@ -293,8 +293,11 @@ typedef enum {
  * load (10) so the log keeps draining, below the scanner (15). Its I/O is
  * never done under the ring mutex.
  */
-#define LOG_RING_ENTRIES        256   /* power of two */
+#define LOG_RING_ENTRIES        1024  /* power of two, a full -j cycle plus DEBUG logs is ~220 */
 #define LOG_LINE_MAX            512
 #define LOGGER_WRITER_PRIORITY  11
+
+/** Schema number carried by every -j event (docs/JSON-OUTPUT.md). */
+#define EVENTS_SCHEMA           1
 
 #endif /* WIFI_SPECTRUM_CONFIG_H */

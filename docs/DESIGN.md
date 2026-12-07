@@ -17,9 +17,10 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
   about 20 µs but needs root's high-resolution-timer ability. Whether it should be the default is
   #14.
 - **Asynchronous logger.** The synchronous logger stalled the scanner 6-12 ms on SD-card writes even
-  when the wake itself was under 10 µs late. Log calls now copy into a 256-slot ring under a
+  when the wake itself was under 10 µs late. Log calls now copy into a bounded ring under a
   priority-inheriting mutex, and a writer thread does the I/O. When the ring is full, lines are
-  dropped and counted, because a real-time thread must never wait on storage.
+  dropped and counted, because a real-time thread must never wait on storage. JSON events (`-j`)
+  share the ring and writer, so a stalled reader of stdout can't block one either.
 - **Priorities.** Scanner `SCHED_FIFO` 15, logger writer RR 11, analyzer RR 10. The image starts
   wpa_supplicant at 10r, where CPU load slows its replies; at 14r they match idle. Making that
   chain permanent is #4.

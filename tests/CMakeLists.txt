@@ -57,6 +57,9 @@ wsa_add_test(test_scanner ${CMAKE_SOURCE_DIR}/src/wifi_scanner.c)
 target_compile_definitions(test_scanner PRIVATE SCAN_COMPLETE_TIMEOUT_MS=300)
 
 wsa_add_test(test_logger)
+wsa_add_test(test_logger_events)
+# A sink-error handler run under the ring mutex deadlocks; fail instead of hanging.
+set_tests_properties(test_logger_events PROPERTIES TIMEOUT 60)
 
 # The level filter is compile-time (LOG_MIN_LEVEL), so this test builds its
 # own logger.c with LOG_WARN.

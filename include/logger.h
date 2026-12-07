@@ -23,6 +23,8 @@
 
 #include "config.h"
 
+#include <stdio.h>
+
 /**
  * @brief Initialize the logging subsystem.
  *
@@ -64,6 +66,36 @@ void logger_shutdown(void);
 void logger_log(log_level_t level, const char *file, int line,
                 const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
+
+/**
+ * @brief Send events to @p sink, or stop sending them (NULL).
+ *
+ * Call once, after logger_init(), which starts with events off; switching
+ * sinks while events are queued isn't supported. Only the writer thread
+ * writes to the sink.
+ *
+ * If a write or flush fails, events turn off and @p on_sink_error, if not
+ * NULL, is called once from the writer thread, outside the logger's lock.
+ * For a pipe, ignore SIGPIPE first, or a closed reader kills the process
+ * before the handler runs. The caller keeps ownership of @p sink and must
+ * not close it before logger_shutdown().
+ *
+ * @return 0, or -1 if @p sink is set but the writer thread isn't running.
+ */
+int logger_events_enable(FILE *sink, void (*on_sink_error)(void));
+
+/** @return 1 while a sink is set and hasn't failed, else 0. */
+int logger_events_enabled(void);
+
+/**
+ * @brief Queue one complete event line (without its newline).
+ *
+ * No-op while events are off. Never blocks on I/O. A line longer than
+ * LOG_LINE_MAX - 1 bytes, or one that finds the ring full, is dropped and
+ * counted. The count goes out as a "dropped" event just before the next
+ * event that is queued, or once the ring runs empty.
+ */
+void logger_emit_event(const char *line, size_t len);
 
 /* -------------------------------------------------------------------------
  * Convenience macros

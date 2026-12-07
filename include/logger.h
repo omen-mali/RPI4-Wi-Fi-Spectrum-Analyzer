@@ -69,16 +69,17 @@ void logger_log(log_level_t level, const char *file, int line,
  * Convenience macros
  * ------------------------------------------------------------------------- */
 
-#define LOG_DBG(fmt, ...) \
-    logger_log(LOG_DEBUG, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+/* No named fmt, so LOG_ERR("literal") stays valid ISO C under -Wpedantic. */
+#define LOG_DBG(...) \
+    logger_log(LOG_DEBUG, __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_INF(fmt, ...) \
-    logger_log(LOG_INFO,  __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_INF(...) \
+    logger_log(LOG_INFO,  __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_WRN(fmt, ...) \
-    logger_log(LOG_WARN,  __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_WRN(...) \
+    logger_log(LOG_WARN,  __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_ERR(fmt, ...) \
-    logger_log(LOG_ERROR, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_ERR(...) \
+    logger_log(LOG_ERROR, __FILE__, __LINE__, __VA_ARGS__)
 
 #endif /* WIFI_SPECTRUM_LOGGER_H */

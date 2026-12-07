@@ -136,28 +136,8 @@ static const channel_info_t channels_5ghz[] = {
     { 165, 5825, BAND_5_GHZ },
 };
 
-static const channel_info_t dfs_channels_5ghz[] = {
-    {  52, 5260, BAND_5_GHZ },  /* UNII-2 (DFS) */
-    {  56, 5280, BAND_5_GHZ },
-    {  60, 5300, BAND_5_GHZ },
-    {  64, 5320, BAND_5_GHZ },
-    { 100, 5500, BAND_5_GHZ },  /* UNII-2e (DFS) */
-    { 104, 5520, BAND_5_GHZ },
-    { 108, 5540, BAND_5_GHZ },
-    { 112, 5560, BAND_5_GHZ },
-    { 116, 5580, BAND_5_GHZ },
-    { 120, 5600, BAND_5_GHZ },
-    { 124, 5620, BAND_5_GHZ },
-    { 128, 5640, BAND_5_GHZ },
-    { 132, 5660, BAND_5_GHZ },
-    { 136, 5680, BAND_5_GHZ },
-    { 140, 5700, BAND_5_GHZ },
-    { 144, 5720, BAND_5_GHZ },
-};
-
 #define NUM_CHANNELS_2_4GHZ  (sizeof(channels_2_4ghz) / sizeof(channels_2_4ghz[0]))
 #define NUM_CHANNELS_5GHZ    (sizeof(channels_5ghz)   / sizeof(channels_5ghz[0]))
-#define NUM_DFS_CHANNELS_5GHZ    (sizeof(dfs_channels_5ghz) / sizeof(dfs_channels_5ghz[0]))
 
 /* =========================================================================
  * Analyzer Context

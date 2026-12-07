@@ -7,6 +7,10 @@ things). Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.tx
 
 ## [Unreleased]
 
+### Fixed
+- The QNX build is warning-free: the `LOG_*` macros no longer rely on GNU `##__VA_ARGS__`,
+  and an unused DFS channel table is removed (#9).
+
 ## [1.0.0] - 2026-12-06
 
 Adds host tests, hosted CI and a local QNX build and Pi smoke run, and makes the scanner fixed-rate

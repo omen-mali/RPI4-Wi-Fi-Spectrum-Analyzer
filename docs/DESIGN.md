@@ -84,6 +84,6 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
 
 ## Deferred
 
-- Frequency, channel and band from the same tables (#19). It changes on-target behaviour, so it goes
-  with the timing baseline re-run (#8).
+- Frequency, channel and band from the same tables (#19). It changes on-target behaviour, so it needs a
+  timing run compared against the v1.0.0 baseline (#8).
 - The fake libwpactrl's event queue (#18).

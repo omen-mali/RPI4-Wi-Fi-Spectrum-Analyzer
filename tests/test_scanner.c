@@ -42,6 +42,13 @@ static void deadline_in(struct timespec *t, int ms)
 static int rig_start(int run)
 {
     memset(&rig, 0, sizeof(rig));
+    /* Junk, so a field the scanner never writes can't pass as zero. */
+    memset(&rig.buf.link, 0xA5, sizeof(rig.buf.link));
+    rig.buf.cycle     = UINT64_MAX;
+    rig.buf.scan_ms   = UINT32_MAX;
+    rig.buf.truncated = -1;
+    rig.buf.skipped   = UINT32_MAX;
+    rig.buf.overruns  = UINT64_MAX;
     pthread_mutex_init(&rig.mutex, NULL);
     pthread_cond_init(&rig.cond, NULL);
     rig.scanner = wifi_scanner_init(CTRL_PATH, 1000, &rig.buf, &rig.mutex, &rig.cond);
@@ -68,6 +75,29 @@ static int wait_publish(int ms)
     int published = rig.buf.timestamp_ns != 0;
     pthread_mutex_unlock(&rig.mutex);
     return published ? 0 : -1;
+}
+
+/** Wait up to @p ms for a publish newer than @p after, and copy the buffer into @p out. */
+static int wait_next_publish(uint64_t after, int ms, scan_buffer_t *out)
+{
+    struct timespec t;
+    int rc = 0;
+    deadline_in(&t, ms);
+    pthread_mutex_lock(&rig.mutex);
+    while (rig.buf.timestamp_ns <= after && rc == 0) {
+        rc = pthread_cond_timedwait(&rig.cond, &rig.mutex, &t);
+    }
+    int published = rig.buf.timestamp_ns > after;
+    *out = rig.buf;
+    pthread_mutex_unlock(&rig.mutex);
+    return published ? 0 : -1;
+}
+
+static uint64_t mono_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
 }
 
 /** Number of results the scanner has published into the rig's buffer. */
@@ -192,6 +222,152 @@ static void test_truncation_warning(void)
     rig_stop();
     const char *log = log_capture_end();
     CHECK(log_contains(log, "near wpa_supplicant's 4096-byte cap"));
+    CHECK_EQ_INT(rig.buf.truncated, 1);
+}
+
+static void test_cycle_publishes_link(void)
+{
+    script_ok();
+    fake_wpa_set_reply_file("STATUS", "status-completed.txt");
+    fake_wpa_set_reply_file("SIGNAL_POLL", "signal-poll.txt");
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_publish(2000), 0);
+    rig_stop();                               /* joined: rig.buf is stable */
+    (void)log_capture_end();
+    CHECK_EQ_INT(rig.buf.count, 8);
+    CHECK_EQ_INT(rig.buf.link.connected, 1);
+    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:06");
+    CHECK_EQ_INT(rig.buf.link.has_signal, 1);
+    CHECK_EQ_INT(rig.buf.link.rssi_dbm, -65);
+    CHECK_EQ_INT(rig.buf.link.linkspeed_mbps, 72);
+    CHECK_EQ_INT(rig.buf.cycle, 0);
+    CHECK(rig.buf.scan_ms < 1000);
+    CHECK_EQ_INT(rig.buf.truncated, 0);
+    CHECK_EQ_INT(rig.buf.skipped, 0);
+    CHECK_EQ_INT(rig.buf.overruns, 0);
+}
+
+static void test_scan_time_excludes_link_query(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply_file("STATUS", "status-completed.txt");
+    fake_wpa_set_delay("SCAN", 150);          /* inside scan_ms */
+    fake_wpa_set_delay("STATUS", 500);        /* after it, and after the stamp */
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
+    uint64_t seen_ns = mono_ns();
+    rig_stop();
+    (void)log_capture_end();
+    CHECK(snap.scan_ms >= 150 && snap.scan_ms < 450);
+    CHECK(seen_ns - snap.timestamp_ns >= 400ULL * 1000000ULL);   /* stamped before STATUS */
+}
+
+static void test_cycle_is_the_schedule_slot(void)
+{
+    scan_buffer_t first, second;
+
+    script_ok();
+    fake_wpa_set_delay("STATUS", 1300);       /* every cycle overruns its 1000 ms slot */
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
+    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 4000, &second), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(first.cycle, 0);
+    CHECK_EQ_INT(first.skipped, 0);
+    CHECK_EQ_INT(second.cycle, 2);            /* slot 1 was skipped */
+    CHECK_EQ_INT(second.skipped, 1);
+    CHECK_EQ_INT(second.overruns, 1);
+}
+
+static void test_next_cycle_replaces_link_and_truncation(void)
+{
+    scan_buffer_t first, second;
+
+    script_ok();
+    fake_wpa_set_reply_file("SCAN_RESULTS", "truncated-4096.txt");
+    fake_wpa_set_reply_file("STATUS", "status-completed.txt");
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 2000, &first), 0);
+    fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
+    fake_wpa_set_reply("STATUS", -1, NULL);
+    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 2500, &second), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(first.link.connected, 1);
+    CHECK_EQ_INT(first.truncated, 1);
+    CHECK_EQ_INT(second.link.connected, 0);
+    CHECK_STR(second.link.bssid, "");
+    CHECK_EQ_INT(second.truncated, 0);
+}
+
+static void test_timeout_reopens_control_connection(void)
+{
+    script_ok();
+    fake_wpa_set_reply("STATUS", -2, NULL);   /* a late reply would follow */
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_publish(2000), 0);
+    CHECK_EQ_INT(fake_wpa_open_count(), 2);   /* reopened, not leaked */
+    rig_stop();
+    const char *log = log_capture_end();
+    CHECK(log_contains(log, "Reopened the control connection after 'STATUS' timed out"));
+    CHECK_EQ_INT(fake_wpa_open_count(), 0);
+}
+
+static void test_failed_reopen_recovers_next_request(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply("SCAN_RESULTS", -2, NULL);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    fake_wpa_fail_open_at(1);                 /* the reopen after the timeout fails */
+    CHECK_EQ_INT(fake_wpa_wait_calls("SCAN_RESULTS", 1, 2000), 0);
+    fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
+    rig_stop();
+    const char *log = log_capture_end();
+    CHECK(log_contains(log, "Could not reopen the control connection"));
+    CHECK_EQ_INT(snap.count, 8);              /* the next cycle reopened it */
+    CHECK_EQ_INT(fake_wpa_open_count(), 0);
+}
+
+static void test_link_not_connected_skips_signal_poll(void)
+{
+    script_ok();
+    fake_wpa_set_reply_file("STATUS", "status-scanning.txt");
+    fake_wpa_set_reply_file("SIGNAL_POLL", "signal-poll.txt");
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_publish(2000), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(rig.buf.link.connected, 0);
+    CHECK_STR(rig.buf.link.wpa_state, "SCANNING");
+    CHECK_EQ_INT(rig.buf.link.has_signal, 0);
+    CHECK_EQ_INT(fake_wpa_call_count("SIGNAL_POLL"), 0);
+}
+
+static void test_link_status_failure_still_publishes(void)
+{
+    script_ok();
+    fake_wpa_set_reply("STATUS", -1, NULL);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_publish(2000), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(rig.buf.count, 8);
+    CHECK_EQ_INT(rig.buf.link.connected, 0);
+    CHECK_STR(rig.buf.link.wpa_state, "");
 }
 
 static void test_init_fails_when_open_fails(void)
@@ -239,6 +415,14 @@ int main(void)
     RUN(test_request_timeout);
     RUN(test_broken_monitor_reattaches);
     RUN(test_truncation_warning);
+    RUN(test_cycle_publishes_link);
+    RUN(test_scan_time_excludes_link_query);
+    RUN(test_cycle_is_the_schedule_slot);
+    RUN(test_next_cycle_replaces_link_and_truncation);
+    RUN(test_timeout_reopens_control_connection);
+    RUN(test_failed_reopen_recovers_next_request);
+    RUN(test_link_not_connected_skips_signal_poll);
+    RUN(test_link_status_failure_still_publishes);
     RUN(test_init_fails_when_open_fails);
     RUN(test_get_country);
     return test_finish();

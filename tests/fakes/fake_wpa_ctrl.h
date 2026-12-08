@@ -21,6 +21,9 @@ void fake_wpa_reset(void);
  */
 void fake_wpa_set_reply(const char *cmd, int rc, const char *reply);
 
+/** Delay every reply to @p cmd by @p ms (0: none), outside the fake's lock. */
+void fake_wpa_set_delay(const char *cmd, int ms);
+
 /** As fake_wpa_set_reply(cmd, 0, <contents of FIXTURE_DIR/scan/name>). */
 void fake_wpa_set_reply_file(const char *cmd, const char *fixture_name);
 

@@ -132,6 +132,7 @@ struct wifi_scanner {
     uint32_t          period_ms;      /**< Fixed scan period (SCAN request to SCAN request) */
     uint64_t          cycles;         /**< Completed schedule slots */
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
+    uint32_t          unpublished_skips; /**< Skipped slots not yet in a publish */
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
     uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep; else high-res timer */
 
@@ -188,7 +189,7 @@ static int sleep_until(const struct timespec *deadline, uint32_t tolerance_ns)
  * @param cmd        Command string (e.g., "SCAN", "SCAN_RESULTS").
  * @param reply      Buffer to receive the reply.
  * @param reply_len  In: size of reply buffer. Out: length of received reply.
- * @return 0 on success, -1 on error.
+ * @return 0 on success, -2 on a timeout, -1 on another error.
  */
 static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
                             char *reply, size_t *reply_len)
@@ -201,7 +202,7 @@ static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
 
     if (rc == -2) {
         LOG_ERR("wpa_ctrl_request('%s') timed out", cmd);
-        return -1;
+        return -2;
     } else if (rc < 0) {
         LOG_ERR("wpa_ctrl_request('%s') failed: rc=%d", cmd, rc);
         return -1;
@@ -215,6 +216,42 @@ static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
     }
 
     return 0;
+}
+
+/**
+ * @brief send_wpa_command() on the scanner's control connection.
+ *
+ * After a timeout the reply may still arrive, and the next request would
+ * read it as its own, so the connection is replaced. A connection that
+ * couldn't be reopened is retried on the next request.
+ * @return 0 on success, -1 on error (including a timeout).
+ */
+static int send_command(wifi_scanner_t *scanner, const char *cmd,
+                        char *reply, size_t *reply_len)
+{
+    int rc;
+
+    if (!scanner->ctrl_conn) {
+        scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
+        if (!scanner->ctrl_conn) {
+            LOG_ERR("Could not reopen the control connection: %s", strerror(errno));
+            return -1;
+        }
+        LOG_INF("Control connection reopened");
+    }
+
+    rc = send_wpa_command(scanner->ctrl_conn, cmd, reply, reply_len);
+    if (rc == -2) {
+        wpa_ctrl_close(scanner->ctrl_conn);
+        scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
+        if (scanner->ctrl_conn) {
+            LOG_WRN("Reopened the control connection after '%s' timed out", cmd);
+        } else {
+            LOG_ERR("Could not reopen the control connection: %s", strerror(errno));
+        }
+        return -1;
+    }
+    return rc;
 }
 
 /* =========================================================================
@@ -416,6 +453,34 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
 }
 
 /* =========================================================================
+ * Internal Helper: Query the Association
+ * ========================================================================= */
+
+/**
+ * @brief Fill @p out from STATUS, and SIGNAL_POLL when associated.
+ *
+ * @p reply is the caller's scratch buffer (WPA_REPLY_BUF_SIZE). A failed
+ * request leaves @p out zeroed or without a signal, never stale.
+ */
+static void query_link(wifi_scanner_t *scanner, char *reply, link_info_t *out)
+{
+    size_t reply_len = WPA_REPLY_BUF_SIZE - 1;
+
+    memset(out, 0, sizeof(*out));
+    if (send_command(scanner, "STATUS", reply, &reply_len) != 0) {
+        return;
+    }
+    scan_parse_status(reply, out);
+    if (!out->connected) {
+        return;
+    }
+    reply_len = WPA_REPLY_BUF_SIZE - 1;
+    if (send_command(scanner, "SIGNAL_POLL", reply, &reply_len) == 0) {
+        scan_parse_signal_poll(reply, out);
+    }
+}
+
+/* =========================================================================
  * Public API Implementation
  * ========================================================================= */
 
@@ -504,7 +569,7 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
         char status_reply[WPA_REPLY_BUF_SIZE];
         size_t status_len = sizeof(status_reply) - 1;
 
-        if (send_wpa_command(scanner->ctrl_conn, "STATUS",
+        if (send_command(scanner, "STATUS",
                              status_reply, &status_len) == 0) {
             LOG_INF("wpa_supplicant STATUS at init:\n%s", status_reply);
         } else {
@@ -539,7 +604,7 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
     if (!scanner || !out || out_len < 3) {
         return -1;
     }
-    if (send_wpa_command(scanner->ctrl_conn, "GET country",
+    if (send_command(scanner, "GET country",
                          reply, &reply_len) != 0) {
         return -1;
     }
@@ -561,6 +626,9 @@ void *wifi_scanner_run(void *arg)
     char reply[WPA_REPLY_BUF_SIZE];
     size_t reply_len;
     struct timespec next;   /* absolute start time of the current slot */
+    struct timespec scan_start = { 0, 0 };
+    struct timespec scan_done = { 0, 0 };
+    int truncated;
 
     {
         struct timespec res = { 0, 0 };
@@ -588,8 +656,9 @@ void *wifi_scanner_run(void *arg)
         }
 
         reply_len = sizeof(reply) - 1;
+        clock_gettime(CLOCK_MONOTONIC, &scan_start);
 
-        if (send_wpa_command(scanner->ctrl_conn, "SCAN", reply, &reply_len) != 0) {
+        if (send_command(scanner, "SCAN", reply, &reply_len) != 0) {
             LOG_ERR("Failed to trigger scan, retrying after interval");
             goto sleep;
         }
@@ -607,14 +676,16 @@ void *wifi_scanner_run(void *arg)
             LOG_WRN("Scan completion wait failed, will try SCAN_RESULTS anyway");
             goto sleep;
         }
+        clock_gettime(CLOCK_MONOTONIC, &scan_done);
 
         reply_len = sizeof(reply) - 1;
-        if (send_wpa_command(scanner->ctrl_conn, "SCAN_RESULTS", reply, &reply_len) != 0) {
+        if (send_command(scanner, "SCAN_RESULTS", reply, &reply_len) != 0) {
             LOG_ERR("Failed to retrieve scan results");
             goto sleep;
         }
 
-        if (reply_len >= WPA_REPLY_TRUNC_THRESHOLD) {
+        truncated = reply_len >= WPA_REPLY_TRUNC_THRESHOLD;
+        if (truncated) {
             LOG_WRN("SCAN_RESULTS reply is %zu bytes, near wpa_supplicant's "
                     "4096-byte cap -- the AP list is probably truncated",
                     reply_len);
@@ -625,8 +696,11 @@ void *wifi_scanner_run(void *arg)
             size_t          count = scan_parse_results(reply, scanner->staging,
                                                        MAX_SCAN_RESULTS);
             struct timespec now;
+            link_info_t     link;
 
             clock_gettime(CLOCK_MONOTONIC, &now);
+            /* Parsed rows are in staging now, so reply is free again. */
+            query_link(scanner, reply, &link);
 
             pthread_mutex_lock(scanner->buffer_mutex);
             memcpy(scanner->shared_buffer->entries, scanner->staging,
@@ -634,6 +708,14 @@ void *wifi_scanner_run(void *arg)
             scanner->shared_buffer->count        = count;
             scanner->shared_buffer->timestamp_ns =
                 (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+            scanner->shared_buffer->cycle     = scanner->cycles + scanner->overruns;
+            scanner->shared_buffer->skipped   = scanner->unpublished_skips;
+            scanner->shared_buffer->overruns  = scanner->overruns;
+            scanner->shared_buffer->scan_ms   =
+                (uint32_t)(ts_diff_ns(&scan_done, &scan_start) / 1000000);
+            scanner->shared_buffer->truncated = truncated;
+            scanner->shared_buffer->link      = link;
+            scanner->unpublished_skips        = 0;
             pthread_cond_signal(scanner->buffer_cond);
             pthread_mutex_unlock(scanner->buffer_mutex);
 
@@ -655,6 +737,7 @@ void *wifi_scanner_run(void *arg)
             skipped = schedule_advance(&next, &now, scanner->period_ms);
             if (skipped > 0) {
                 scanner->overruns += skipped;
+                scanner->unpublished_skips += skipped;
                 LOG_WRN("Scan cycle overran its %u ms period: skipped %u slot(s) "
                         "(%llu overrun(s) total)", scanner->period_ms, skipped,
                         (unsigned long long)scanner->overruns);

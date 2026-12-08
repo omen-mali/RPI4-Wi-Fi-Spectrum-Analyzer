@@ -16,7 +16,10 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 - Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
   below.
 - A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
-  the same `cycle`.
+  the same `cycle`. Nothing else comes between them. `cycle` is the schedule slot, so it jumps by
+  the slots an overrun skipped.
+- An `overrun` comes just before the `scan` of the first cycle after it. An overrun right before
+  shutdown appears only in the log.
 - Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event
   goes out just before the next event that does get through. A `dropped` line inside a cycle
   means that cycle may be incomplete (the lost event could also be an `overrun`). One at the end of
@@ -35,7 +38,7 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also when there's no signal reading. |
 | `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (APs left out of scoring: the connected AP and networks on its radio) |
-| `overrun` | `skipped` (slots skipped by this overrun), `total` |
+| `overrun` | `skipped` (slots skipped since the previous cycle), `total` (since start) |
 | `dropped` | `count` (events lost) |
 | `shutdown` | `exit_code` |
 

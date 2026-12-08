@@ -273,6 +273,23 @@ static void test_edge_cycle_matches_golden(void)
     check_golden(out, "edge-cycle.jsonl");
 }
 
+static void test_cycle_starts_with_its_overrun(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    memset(&result, 0, sizeof(result));
+    scan.cycle    = 2;
+    scan.skipped  = 1;
+    scan.overruns = 4;
+    static const char head[] =
+        "{\"schema\":1,\"type\":\"overrun\",\"skipped\":1,\"total\":4}\n"
+        "{\"schema\":1,\"type\":\"scan\",\"cycle\":2,";
+    const char *out = run_cycle(&scan, &result);
+    CHECK(strncmp(out, head, sizeof(head) - 1) == 0);
+}
+
 static void test_disabled_is_silent(void)
 {
     static scan_buffer_t     scan;
@@ -308,6 +325,7 @@ int main(void)
     RUN(test_cycle_escaped_matches_golden);
     RUN(test_own_is_case_insensitive);
     RUN(test_edge_cycle_matches_golden);
+    RUN(test_cycle_starts_with_its_overrun);
     RUN(test_disabled_is_silent);
     return test_finish();
 }

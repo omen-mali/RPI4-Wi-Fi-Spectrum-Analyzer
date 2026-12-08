@@ -30,6 +30,7 @@ struct wpa_ctrl {
 
 typedef struct { char cmd[CMD_MAX]; int rc; char *reply; } reply_t;
 typedef struct { char cmd[CMD_MAX]; int n; } count_t;
+typedef struct { char cmd[CMD_MAX]; int ms; } delay_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  calls_changed = PTHREAD_COND_INITIALIZER;
@@ -37,6 +38,7 @@ static pthread_cond_t  calls_changed = PTHREAD_COND_INITIALIZER;
 static struct wpa_ctrl conns[MAX_CONNS];
 static reply_t replies[MAX_REPLIES];
 static count_t counts[MAX_COUNTS];
+static delay_t delays[MAX_REPLIES];
 static char   *scan_event;
 static int     scan_event_set;   /* 0: use the default */
 static int     break_next_pending;
@@ -123,6 +125,7 @@ void fake_wpa_reset(void)
     }
     memset(replies, 0, sizeof(replies));
     memset(counts, 0, sizeof(counts));
+    memset(delays, 0, sizeof(delays));
     free(scan_event);
     scan_event = NULL;
     scan_event_set = 0;
@@ -140,6 +143,19 @@ void fake_wpa_set_reply(const char *cmd, int rc, const char *reply)
             free(replies[i].reply);
             replies[i].rc = rc;
             replies[i].reply = strdup(reply ? reply : "");
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void fake_wpa_set_delay(const char *cmd, int ms)
+{
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < MAX_REPLIES; i++) {
+        if (delays[i].cmd[0] == '\0' || strcmp(delays[i].cmd, cmd) == 0) {
+            snprintf(delays[i].cmd, CMD_MAX, "%s", cmd);
+            delays[i].ms = ms;
             break;
         }
     }
@@ -280,6 +296,19 @@ int wpa_ctrl_request(struct wpa_ctrl *ctrl, const char *cmd, size_t cmd_len,
     (void)msg_cb;
     char name[CMD_MAX];
     snprintf(name, sizeof(name), "%.*s", (int)cmd_len, cmd);
+
+    pthread_mutex_lock(&lock);
+    int delay_ms = 0;
+    for (int i = 0; i < MAX_REPLIES && delays[i].cmd[0]; i++) {
+        if (strcmp(delays[i].cmd, name) == 0) {
+            delay_ms = delays[i].ms;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (delay_ms > 0) {
+        struct timespec d = { delay_ms / 1000, (long)(delay_ms % 1000) * 1000000L };
+        nanosleep(&d, NULL);             /* a cancellation point, like the real select() */
+    }
 
     pthread_mutex_lock(&lock);
     int rc = 0;

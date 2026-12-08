@@ -220,6 +220,9 @@ void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
     if (!logger_events_enabled()) {
         return;
     }
+    if (scan->skipped > 0) {
+        events_overrun(scan->skipped, scan->overruns);
+    }
     emit("scan", ",\"cycle\":%llu,\"mono_ms\":%llu,\"scan_ms\":%u,"
          "\"ap_count\":%zu,\"truncated\":%s}",
          cycle, (unsigned long long)(scan->timestamp_ns / 1000000ULL),

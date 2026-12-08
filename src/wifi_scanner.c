@@ -132,7 +132,7 @@ struct wifi_scanner {
     uint32_t          period_ms;      /**< Fixed scan period (SCAN request to SCAN request) */
     uint64_t          cycles;         /**< Completed schedule slots */
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
-    uint32_t          unpublished_skips; /**< Skipped slots not yet in a publish */
+    uint32_t          unpublished_skips;
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
     uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep; else high-res timer */
 
@@ -219,8 +219,30 @@ static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
 }
 
 /**
- * @brief send_wpa_command() on the scanner's control connection.
+ * @brief Replace the control connection (closed first, if any).
  *
+ * Cancellation is held off throughout: a cancel inside close or open would
+ * leave ctrl_conn pointing at a freed handle, which shutdown closes again.
+ * @return 0, or -1 with errno set and ctrl_conn NULL.
+ */
+static int reopen_ctrl(wifi_scanner_t *scanner)
+{
+    int state;
+    int err;
+
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state);
+    if (scanner->ctrl_conn) {
+        wpa_ctrl_close(scanner->ctrl_conn);
+        scanner->ctrl_conn = NULL;
+    }
+    scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
+    err = errno;
+    pthread_setcancelstate(state, NULL);
+    errno = err;
+    return scanner->ctrl_conn ? 0 : -1;
+}
+
+/**
  * After a timeout the reply may still arrive, and the next request would
  * read it as its own, so the connection is replaced. A connection that
  * couldn't be reopened is retried on the next request.
@@ -232,8 +254,7 @@ static int send_command(wifi_scanner_t *scanner, const char *cmd,
     int rc;
 
     if (!scanner->ctrl_conn) {
-        scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
-        if (!scanner->ctrl_conn) {
+        if (reopen_ctrl(scanner) != 0) {
             LOG_ERR("Could not reopen the control connection: %s", strerror(errno));
             return -1;
         }
@@ -242,9 +263,7 @@ static int send_command(wifi_scanner_t *scanner, const char *cmd,
 
     rc = send_wpa_command(scanner->ctrl_conn, cmd, reply, reply_len);
     if (rc == -2) {
-        wpa_ctrl_close(scanner->ctrl_conn);
-        scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
-        if (scanner->ctrl_conn) {
+        if (reopen_ctrl(scanner) == 0) {
             LOG_WRN("Reopened the control connection after '%s' timed out", cmd);
         } else {
             LOG_ERR("Could not reopen the control connection: %s", strerror(errno));

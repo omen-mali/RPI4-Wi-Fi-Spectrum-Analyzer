@@ -292,10 +292,17 @@ int wpa_ctrl_request(struct wpa_ctrl *ctrl, const char *cmd, size_t cmd_len,
                      char *reply, size_t *reply_len,
                      void (*msg_cb)(char *msg, size_t len))
 {
-    (void)ctrl;
     (void)msg_cb;
     char name[CMD_MAX];
     snprintf(name, sizeof(name), "%.*s", (int)cmd_len, cmd);
+
+    pthread_mutex_lock(&lock);
+    int open = ctrl && ctrl->in_use;
+    pthread_mutex_unlock(&lock);
+    if (!open) {
+        errno = EBADF;                   /* a closed or NULL handle never gets a reply */
+        return -1;
+    }
 
     pthread_mutex_lock(&lock);
     int delay_ms = 0;

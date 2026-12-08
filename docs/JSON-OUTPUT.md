@@ -16,8 +16,9 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 - Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
   below.
 - A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
-  the same `cycle`. Nothing else comes between them. `cycle` is the schedule slot, so it jumps by
-  the slots an overrun skipped.
+  the same `cycle`. Only a `dropped` line can come between them. `cycle` is the schedule slot, so
+  it jumps over slots an overrun skipped (reported by `overrun`) and slots whose scan failed (only
+  in the log).
 - An `overrun` comes just before the `scan` of the first cycle after it. An overrun right before
   shutdown appears only in the log.
 - Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event

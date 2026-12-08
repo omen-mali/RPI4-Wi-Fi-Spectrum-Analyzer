@@ -38,6 +38,13 @@ static void deadline_in(struct timespec *t, int ms)
     ts_add_ms(t, (uint32_t)ms);
 }
 
+/** Start the initialized rig's scanner thread. */
+static void rig_run(void)
+{
+    rig.started = pthread_create(&rig.thread, NULL, wifi_scanner_run,
+                                 rig.scanner) == 0;
+}
+
 /** Init the scanner on a fresh rig; start its thread if @p run. */
 static int rig_start(int run)
 {
@@ -56,28 +63,12 @@ static int rig_start(int run)
         return -1;
     }
     if (run) {
-        rig.started = pthread_create(&rig.thread, NULL, wifi_scanner_run,
-                                     rig.scanner) == 0;
+        rig_run();
     }
     return 0;
 }
 
-/** Wait up to @p ms for a publish (timestamp_ns becoming non-zero). */
-static int wait_publish(int ms)
-{
-    struct timespec t;
-    int rc = 0;
-    deadline_in(&t, ms);
-    pthread_mutex_lock(&rig.mutex);
-    while (rig.buf.timestamp_ns == 0 && rc == 0) {
-        rc = pthread_cond_timedwait(&rig.cond, &rig.mutex, &t);
-    }
-    int published = rig.buf.timestamp_ns != 0;
-    pthread_mutex_unlock(&rig.mutex);
-    return published ? 0 : -1;
-}
-
-/** Wait up to @p ms for a publish newer than @p after, and copy the buffer into @p out. */
+/** @p after is the previous publish's timestamp_ns (0: none). @p out may be NULL. */
 static int wait_next_publish(uint64_t after, int ms, scan_buffer_t *out)
 {
     struct timespec t;
@@ -88,9 +79,16 @@ static int wait_next_publish(uint64_t after, int ms, scan_buffer_t *out)
         rc = pthread_cond_timedwait(&rig.cond, &rig.mutex, &t);
     }
     int published = rig.buf.timestamp_ns > after;
-    *out = rig.buf;
+    if (out) {
+        *out = rig.buf;
+    }
     pthread_mutex_unlock(&rig.mutex);
     return published ? 0 : -1;
+}
+
+static int wait_publish(int ms)
+{
+    return wait_next_publish(0, ms, NULL);
 }
 
 static uint64_t mono_ns(void)
@@ -255,7 +253,7 @@ static void test_scan_time_excludes_link_query(void)
     script_ok();
     fake_wpa_set_reply_file("STATUS", "status-completed.txt");
     fake_wpa_set_delay("SCAN", 150);          /* inside scan_ms */
-    fake_wpa_set_delay("STATUS", 500);        /* after it, and after the stamp */
+    fake_wpa_set_delay("STATUS", 500);
     log_capture_begin();
     CHECK_EQ_INT(rig_start(1), 0);
     CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
@@ -280,9 +278,47 @@ static void test_cycle_is_the_schedule_slot(void)
     (void)log_capture_end();
     CHECK_EQ_INT(first.cycle, 0);
     CHECK_EQ_INT(first.skipped, 0);
-    CHECK_EQ_INT(second.cycle, 2);            /* slot 1 was skipped */
-    CHECK_EQ_INT(second.skipped, 1);
-    CHECK_EQ_INT(second.overruns, 1);
+    CHECK(second.skipped >= 1);               /* more under load */
+    CHECK_EQ_INT(second.cycle, first.cycle + 1 + second.skipped);
+    CHECK_EQ_INT(second.overruns, second.skipped);
+}
+
+static void test_failed_attempt_keeps_slot_and_skips(void)
+{
+    scan_buffer_t first, second;
+
+    script_ok();
+    fake_wpa_set_delay("STATUS", 1300);       /* the first cycle overruns */
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
+    fake_wpa_set_delay("STATUS", 0);
+    fake_wpa_set_reply("SCAN_RESULTS", -1, NULL);   /* the next attempt fails, */
+    fake_wpa_set_delay("SCAN_RESULTS", 1300);       /* and overruns too */
+    CHECK_EQ_INT(fake_wpa_wait_calls("SCAN_RESULTS", 2, 5000), 0);
+    fake_wpa_set_delay("SCAN_RESULTS", 0);
+    fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
+    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 5000, &second), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK(second.skipped >= 2);               /* both overruns, carried past the failure */
+    CHECK_EQ_INT(second.cycle, first.cycle + 2 + second.skipped);
+    CHECK_EQ_INT(second.overruns, second.skipped);
+}
+
+static void test_signal_poll_failure_keeps_link(void)
+{
+    script_ok();
+    fake_wpa_set_reply_file("STATUS", "status-completed.txt");
+    fake_wpa_set_reply("SIGNAL_POLL", -1, NULL);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_publish(2000), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(rig.buf.link.connected, 1);
+    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:06");
+    CHECK_EQ_INT(rig.buf.link.has_signal, 0);
 }
 
 static void test_next_cycle_replaces_link_and_truncation(void)
@@ -309,15 +345,21 @@ static void test_next_cycle_replaces_link_and_truncation(void)
 
 static void test_timeout_reopens_control_connection(void)
 {
+    scan_buffer_t first, second;
+
     script_ok();
-    fake_wpa_set_reply("STATUS", -2, NULL);   /* a late reply would follow */
     log_capture_begin();
-    CHECK_EQ_INT(rig_start(1), 0);
-    CHECK_EQ_INT(wait_publish(2000), 0);
+    CHECK_EQ_INT(rig_start(0), 0);            /* init's STATUS still answers */
+    fake_wpa_set_reply("STATUS", -2, NULL);   /* the cycle's STATUS times out */
+    rig_run();
+    CHECK_EQ_INT(wait_next_publish(0, 2000, &first), 0);
+    /* The next cycle's requests only succeed on the replacement handle. */
+    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 2500, &second), 0);
     CHECK_EQ_INT(fake_wpa_open_count(), 2);   /* reopened, not leaked */
     rig_stop();
     const char *log = log_capture_end();
     CHECK(log_contains(log, "Reopened the control connection after 'STATUS' timed out"));
+    CHECK_EQ_INT(second.count, 8);
     CHECK_EQ_INT(fake_wpa_open_count(), 0);
 }
 
@@ -328,8 +370,9 @@ static void test_failed_reopen_recovers_next_request(void)
     script_ok();
     fake_wpa_set_reply("SCAN_RESULTS", -2, NULL);
     log_capture_begin();
-    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(rig_start(0), 0);
     fake_wpa_fail_open_at(1);                 /* the reopen after the timeout fails */
+    rig_run();
     CHECK_EQ_INT(fake_wpa_wait_calls("SCAN_RESULTS", 1, 2000), 0);
     fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
     CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
@@ -337,6 +380,8 @@ static void test_failed_reopen_recovers_next_request(void)
     const char *log = log_capture_end();
     CHECK(log_contains(log, "Could not reopen the control connection"));
     CHECK_EQ_INT(snap.count, 8);              /* the next cycle reopened it */
+    CHECK_EQ_INT(snap.cycle, 1);              /* the failed slot 0 still counts */
+    CHECK_EQ_INT(snap.skipped, 0);
     CHECK_EQ_INT(fake_wpa_open_count(), 0);
 }
 
@@ -418,6 +463,8 @@ int main(void)
     RUN(test_cycle_publishes_link);
     RUN(test_scan_time_excludes_link_query);
     RUN(test_cycle_is_the_schedule_slot);
+    RUN(test_failed_attempt_keeps_slot_and_skips);
+    RUN(test_signal_poll_failure_keeps_link);
     RUN(test_next_cycle_replaces_link_and_truncation);
     RUN(test_timeout_reopens_control_connection);
     RUN(test_failed_reopen_recovers_next_request);

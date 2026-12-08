@@ -15,6 +15,8 @@
 void fake_wpa_reset(void);
 
 /**
+ * A request on a NULL or closed connection fails with -1.
+ *
  * Reply to the exact command @p cmd with rc (0, -1 or -2) and @p reply,
  * on every call until fake_wpa_reset(). Unscripted commands get rc 0 and
  * "UNKNOWN COMMAND\n".

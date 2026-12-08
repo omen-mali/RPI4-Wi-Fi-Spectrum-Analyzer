@@ -208,6 +208,8 @@ builds in `build/host-<cc>-<san>/`.
 
 `codeql.yml` runs CodeQL on pull requests into `main` and weekly, and Dependabot keeps the
 SHA-pinned actions current.
+`sync-dev.yml` moves `dev` to `main` after every push to `main` when `dev` has no changes that
+`main` lacks, including after `dev` was squash-merged. Otherwise it leaves `dev` alone with a warning.
 
 ### QNX build and Pi smoke run (`ci-local.sh`)
 

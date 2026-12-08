@@ -188,11 +188,14 @@ static void *writer_main(void *arg)
             if (!event) {
                 fwrite(line, 1, len, stderr);
             } else if (sink) {
-                char note[96];
+                char   note[96];
+                size_t note_len = 0;
 
+                if (lost != 0) {
+                    note_len = format_dropped(note, sizeof(note), lost);
+                }
                 /* Never send a line whose drop note didn't go out. */
-                if (lost == 0 ||
-                    sink_write(sink, note, format_dropped(note, sizeof(note), lost)) == 0) {
+                if (lost == 0 || sink_write(sink, note, note_len) == 0) {
                     (void)sink_write(sink, line, len);
                 }
             }
@@ -211,7 +214,8 @@ static void *writer_main(void *arg)
 
             pthread_mutex_unlock(&log_mutex);
             if (sink) {
-                (void)sink_write(sink, line, format_dropped(line, sizeof(line), lost));
+                len = format_dropped(line, sizeof(line), lost);
+                (void)sink_write(sink, line, len);
             }
             pthread_mutex_lock(&log_mutex);
         } else if (stop_requested) {

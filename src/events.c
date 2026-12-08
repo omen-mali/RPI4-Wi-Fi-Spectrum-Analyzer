@@ -35,7 +35,10 @@ size_t events_json_escape(char *dst, size_t dst_size, const char *src)
             esc[1] = (char)c;
             len = 2;
         } else if (c < 0x20 || c >= 0x7f) {
-            memcpy(esc, "\\u00", 4);
+            esc[0] = '\\';
+            esc[1] = 'u';
+            esc[2] = '0';
+            esc[3] = '0';
             esc[4] = hex[c >> 4];
             esc[5] = hex[c & 0xf];
             len = 6;

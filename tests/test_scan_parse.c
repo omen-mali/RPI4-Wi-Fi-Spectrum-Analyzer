@@ -112,13 +112,14 @@ static void test_parse_escaped_and_long_ssid(void)
     /* wpa_supplicant escapes tabs and non-ASCII bytes in the SSID column
        as text, those must stay one field. */
     size_t n = parse_fixture("escaped.txt", MAX_SCAN_RESULTS);
-    CHECK_EQ_INT(n, 4);
+    CHECK_EQ_INT(n, 5);
     CHECK_STR(results[0].ssid, "a\\tb");
     CHECK_STR(results[1].ssid, "\\xe2\\x9c\\x93");
     CHECK_EQ_INT(strlen(results[2].ssid), MAX_SSID_LEN - 1);
     CHECK_EQ_INT(results[2].ssid[0], 'L');
     CHECK_STR(results[3].bssid, "02:00:00:00:02:04");   /* next row still parses */
     CHECK_EQ_INT(results[3].freq_mhz, 5180);
+    CHECK_STR(results[4].ssid, "net\\\"q");             /* wpa_supplicant escapes '"' */
 }
 
 static void test_parse_max_results(void)

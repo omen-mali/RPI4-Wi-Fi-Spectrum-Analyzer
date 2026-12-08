@@ -1,0 +1,313 @@
+/**
+ * @file test_events.c
+ * @brief JSON event formatting (events.c) against golden files.
+ *
+ * WSA_UPDATE_GOLDEN=1 rewrites tests/fixtures/jsonl/ from the current output
+ * instead of comparing. Review the diff before committing it.
+ */
+
+#include "channel_analyzer.h"
+#include "events.h"
+#include "log_capture.h"
+#include "regdomain.h"
+#include "scan_parse.h"
+#include "test.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char text_[64 * 1024];
+
+/** The whole of file @p path (or @p f when path is NULL) as a string. */
+static const char *slurp(const char *path, FILE *f)
+{
+    size_t n = 0;
+    FILE  *in = path ? fopen(path, "rb") : f;
+
+    if (in) {
+        if (!path) {
+            fflush(in);
+            rewind(in);
+        }
+        n = fread(text_, 1, sizeof(text_) - 1, in);
+        if (path) {
+            fclose(in);
+        }
+    }
+    text_[n] = '\0';
+    return text_;
+}
+
+/* buf must hold 4096 bytes, like the scanner's reply buffer. */
+static void load_scan_fixture(char *buf, const char *name)
+{
+    char  path[512];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "%s/scan/%s", FIXTURE_DIR, name);
+    f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (f) {
+        fclose(f);
+    }
+    snprintf(buf, 4096, "%s", slurp(path, NULL));
+}
+
+static void check_golden(const char *out, const char *name)
+{
+    char        path[512];
+    const char *update = getenv("WSA_UPDATE_GOLDEN");
+
+    snprintf(path, sizeof(path), "%s/jsonl/%s", FIXTURE_DIR, name);
+    if (update && strcmp(update, "1") == 0) {
+        FILE *f = fopen(path, "wb");
+        int   ok = f != NULL && fputs(out, f) >= 0;
+
+        if (f) {
+            ok = (fclose(f) == 0) && ok;
+        }
+        CHECK(ok);
+        printf("   (%s %s)\n", ok ? "rewrote" : "FAILED to rewrite", path);
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);                        /* missing: run with WSA_UPDATE_GOLDEN=1 */
+    if (f) {
+        fclose(f);
+    }
+    CHECK_STR(out, slurp(path, NULL));
+}
+
+/** The text events_cycle() writes to a fresh sink. */
+static const char *run_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
+{
+    static char out[sizeof(text_)];
+    FILE       *sink = tmpfile();
+
+    out[0] = '\0';
+    CHECK(sink != NULL);
+    if (!sink) {
+        return out;
+    }
+    log_capture_begin();
+    CHECK_EQ_INT(logger_events_enable(sink, NULL), 0);
+    events_cycle(scan, result);
+    (void)log_capture_end();
+    snprintf(out, sizeof(out), "%s", slurp(NULL, sink));
+    fclose(sink);
+    CHECK(out[0] != '\0');
+    return out;
+}
+
+static const char *cycle_output(const char *scan_name, int with_link)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+    char  buf[4096];
+
+    memset(&scan, 0, sizeof(scan));
+    load_scan_fixture(buf, scan_name);
+    scan.count        = scan_parse_results(buf, scan.entries, MAX_SCAN_RESULTS);
+    scan.cycle        = 3;
+    scan.timestamp_ns = 12345000000ULL;
+    scan.scan_ms      = 5053;
+    scan.truncated    = 0;
+    if (with_link) {
+        load_scan_fixture(buf, "status-completed.txt");
+        scan_parse_status(buf, &scan.link);
+        load_scan_fixture(buf, "signal-poll.txt");
+        scan_parse_signal_poll(buf, &scan.link);
+    }
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+    return run_cycle(&scan, &result);
+}
+
+/** Append one AP to @p s. */
+static void add_ap(scan_buffer_t *s, const char *bssid, uint16_t freq, int8_t dbm)
+{
+    scan_result_t *e = &s->entries[s->count++];
+
+    memset(e, 0, sizeof(*e));
+    snprintf(e->bssid, sizeof(e->bssid), "%s", bssid);
+    snprintf(e->ssid, sizeof(e->ssid), "net-%02u", (unsigned)s->count);
+    e->freq_mhz   = freq;
+    e->channel    = scan_freq_to_channel(freq);
+    e->band       = scan_freq_to_band(freq);
+    e->signal_dbm = dbm;
+}
+
+static void test_json_escape_specials(void)
+{
+    char dst[64];
+
+    events_json_escape(dst, sizeof(dst), "a\"b\\c");
+    CHECK_STR(dst, "a\\\"b\\\\c");
+    events_json_escape(dst, sizeof(dst), "\n");
+    CHECK_STR(dst, "\\u000a");
+    events_json_escape(dst, sizeof(dst), "\x7f");
+    CHECK_STR(dst, "\\u007f");
+    events_json_escape(dst, sizeof(dst), "\xc3");
+    CHECK_STR(dst, "\\u00c3");
+}
+
+static void test_json_escape_no_split(void)
+{
+    char dst[8];
+
+    CHECK_EQ_INT(events_json_escape(dst, 7, "abcde\""), 5);       /* \" needs 2 of 1 left */
+    CHECK_STR(dst, "abcde");
+    CHECK_EQ_INT(events_json_escape(dst, 8, "abcde\""), 7);       /* fits exactly */
+    CHECK_STR(dst, "abcde\\\"");
+    CHECK_EQ_INT(events_json_escape(dst, sizeof(dst), "ab\x01"), 2);   /* \u0001 needs 6 */
+    CHECK_STR(dst, "ab");
+}
+
+static void test_start_line(void)
+{
+    FILE *sink = tmpfile();
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    log_capture_begin();
+    logger_events_enable(sink, NULL);
+    events_start("bcm0", "CA", NULL, 10000, 0);
+    events_start("bcm0", "US", "CA", 5000, 1000);
+    (void)log_capture_end();
+
+    CHECK_STR(slurp(NULL, sink),
+              "{\"schema\":1,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
+              "\"iface\":\"bcm0\",\"country\":\"CA\",\"radio_country\":null,"
+              "\"period_ms\":10000,\"wake_tolerance_ns\":0}\n"
+              "{\"schema\":1,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
+              "\"iface\":\"bcm0\",\"country\":\"US\",\"radio_country\":\"CA\","
+              "\"period_ms\":5000,\"wake_tolerance_ns\":1000}\n");
+    fclose(sink);
+}
+
+static void test_overrun_and_shutdown_lines(void)
+{
+    FILE *sink = tmpfile();
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    log_capture_begin();
+    logger_events_enable(sink, NULL);
+    events_overrun(2, 7);
+    events_shutdown(1);
+    (void)log_capture_end();
+
+    CHECK_STR(slurp(NULL, sink),
+              "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":7}\n"
+              "{\"schema\":1,\"type\":\"shutdown\",\"exit_code\":1}\n");
+    fclose(sink);
+}
+
+static void test_cycle_matches_golden(void)
+{
+    check_golden(cycle_output("basic.txt", 1), "basic-cycle.jsonl");
+}
+
+static void test_cycle_escaped_matches_golden(void)
+{
+    check_golden(cycle_output("escaped.txt", 0), "escaped-cycle.jsonl");
+}
+
+static void test_own_is_case_insensitive(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:0a", 2462, -65);
+    add_ap(&scan, "02:00:00:00:00:0b", 2412, -70);
+    scan.link.connected = 1;
+    snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:0A");
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, &result);
+    CHECK(strstr(out, "\"bssid\":\"02:00:00:00:00:0a\",\"ssid\":\"net-01\",\"freq\":2462,"
+                      "\"ch\":11,\"band\":\"2.4\",\"dbm\":-65,\"own\":true,"
+                      "\"same_radio\":true}") != NULL);
+    CHECK(strstr(out, "\"excluded_aps\":1}") != NULL);
+}
+
+/*
+ * What the fixtures can't reach: a link without signal or frequency, a band
+ * without a recommendation, a cycle past 32 bits and a truncated reply.
+ */
+static void test_edge_cycle_matches_golden(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    memset(&result, 0, sizeof(result));
+    add_ap(&scan, "02:00:00:00:03:01", 2437, -48);
+    scan.cycle        = 1099511627776ULL;    /* 2^40 */
+    scan.timestamp_ns = 9000000000000000000ULL;
+    scan.scan_ms      = 30000;
+    scan.truncated    = 1;
+    scan.link.connected = 1;
+    snprintf(scan.link.wpa_state, sizeof(scan.link.wpa_state), "COMPLETED");
+    snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:03:02");
+    snprintf(scan.link.ssid, sizeof(scan.link.ssid), "net-02");
+    result.channel_count = 1;
+    result.channels[0].channel_number = 6;
+    result.channels[0].freq_mhz       = 2437;
+    result.channels[0].band           = BAND_2_4_GHZ;
+    result.channels[0].ap_count       = 1;
+    result.channels[0].avg_signal_dbm = -48;
+    result.channels[0].max_signal_dbm = -48;
+    result.channels[0].score          = -12.3f;
+    result.best_channel_2_4ghz = 6;
+    result.best_score_2_4ghz   = -12.3f;
+
+    const char *out = run_cycle(&scan, &result);
+    CHECK(strstr(out, "\"freq\":null,\"rssi\":null,\"linkspeed\":null}") != NULL);
+    CHECK(strstr(out, "\"best_5_ch\":null,\"best_5_score\":null") != NULL);
+    check_golden(out, "edge-cycle.jsonl");
+}
+
+static void test_disabled_is_silent(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+    FILE *sink = tmpfile();
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    memset(&scan, 0, sizeof(scan));
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+    log_capture_begin();
+    logger_events_enable(sink, NULL);
+    logger_events_enable(NULL, NULL);
+    events_start("bcm0", "CA", NULL, 10000, 0);
+    events_cycle(&scan, &result);
+    events_overrun(1, 1);
+    events_shutdown(0);
+    (void)log_capture_end();
+
+    CHECK_STR(slurp(NULL, sink), "");
+    fclose(sink);
+}
+
+int main(void)
+{
+    RUN(test_json_escape_specials);
+    RUN(test_json_escape_no_split);
+    RUN(test_start_line);
+    RUN(test_overrun_and_shutdown_lines);
+    RUN(test_cycle_matches_golden);
+    RUN(test_cycle_escaped_matches_golden);
+    RUN(test_own_is_case_insensitive);
+    RUN(test_edge_cycle_matches_golden);
+    RUN(test_disabled_is_silent);
+    return test_finish();
+}

@@ -57,6 +57,7 @@ add_library(wsa_core STATIC
     src/scan_parse.c
     src/schedule.c
     src/channel_analyzer.c
+    src/events.c
     src/thread_manager.c
     src/logger.c
     src/regdomain.c

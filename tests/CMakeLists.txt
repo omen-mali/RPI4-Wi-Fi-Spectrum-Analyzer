@@ -48,6 +48,7 @@ wsa_add_test(test_regdomain)
 wsa_add_test(test_channel_analyzer)
 wsa_add_test(test_scan_parse)
 wsa_add_test(test_schedule)
+wsa_add_test(test_events)
 
 # The scanner test compiles its own wifi_scanner.c with a 300 ms scan-event
 # timeout, so timeouts are tested in well under a second. Its object file

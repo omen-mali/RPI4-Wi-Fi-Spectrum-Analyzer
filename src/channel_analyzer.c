@@ -480,6 +480,16 @@ void *channel_analyzer_run(void *arg)
         last_seen_ts = local_copy.timestamp_ns;
         pthread_cleanup_pop(1);
 
+        /* A publish this loop never saw took its skipped count with it, so
+           report everything since the last overrun event instead. */
+        local_copy.skipped = (uint32_t)(local_copy.overruns - reported_overruns);
+        reported_overruns  = local_copy.overruns;
+
+        if (local_copy.failure) {
+            events_scan_failed(&local_copy);    /* no results: keep the last analysis */
+            continue;
+        }
+
         analysis_result_t result;
         channel_analyzer_analyze(analyzer->regdomain, &local_copy, &result);
 
@@ -494,10 +504,6 @@ void *channel_analyzer_run(void *arg)
                 result.best_channel_2_4ghz, result.best_score_2_4ghz,
                 result.best_channel_5ghz, result.best_score_5ghz);
 
-        /* A publish this loop never saw took its skipped count with it, so
-           report everything since the last overrun event instead. */
-        local_copy.skipped = (uint32_t)(local_copy.overruns - reported_overruns);
-        reported_overruns  = local_copy.overruns;
         events_cycle(&local_copy, &result);
 
         // Print full channel table for debugging

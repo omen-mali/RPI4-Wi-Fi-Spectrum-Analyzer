@@ -32,6 +32,9 @@ void events_start(const char *iface, const char *country,
 /** One cycle: scan, an ap per entry, link, a channel per channel, analysis. */
 void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result);
 
+/** A cycle with no results: its pending overrun, then scan_failed with scan->failure. */
+void events_scan_failed(const scan_buffer_t *scan);
+
 void events_overrun(uint32_t skipped, uint64_t total);
 
 void events_shutdown(int exit_code);

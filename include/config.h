@@ -136,6 +136,7 @@ typedef struct {
     uint32_t      scan_ms;                   /**< SCAN request to results event */
     int           truncated;                 /**< Reply near wpa_supplicant's 4096-byte cap */
     link_info_t   link;                      /**< Association when the scan finished */
+    const char   *failure;                   /**< NULL, or why this cycle has no results (static text) */
 } scan_buffer_t;
 
 /* =========================================================================

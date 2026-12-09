@@ -9,8 +9,9 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ## [Unreleased]
 
 ### Added
-- `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), and `-J` does
-  the same but keeps scanning if JSON output can't be enabled.
+- `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
+  `scan_failed` event with the reason when a cycle gets no results, and `-J` does the same but
+  keeps scanning if JSON output can't be enabled.
 
 ### Changed
 - **Breaking:** The AP the Pi is connected to, and networks that look like they share its radio

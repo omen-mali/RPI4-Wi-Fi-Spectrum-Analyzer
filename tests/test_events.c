@@ -313,6 +313,32 @@ static void test_cycle_starts_with_its_overrun(void)
     CHECK(strncmp(out, head, sizeof(head) - 1) == 0);
 }
 
+static void test_scan_failed_line(void)
+{
+    static scan_buffer_t scan;
+    FILE *sink = tmpfile();
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    memset(&scan, 0, sizeof(scan));
+    scan.cycle    = 5;
+    scan.skipped  = 2;
+    scan.overruns = 3;
+    scan.failure  = "a \"quoted\" reason";
+    log_capture_begin();
+    logger_events_enable(sink, NULL);
+    events_scan_failed(&scan);
+    (void)log_capture_end();
+
+    CHECK_STR(slurp(NULL, sink),
+              "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":3}\n"
+              "{\"schema\":1,\"type\":\"scan_failed\",\"cycle\":5,"
+              "\"reason\":\"a \\\"quoted\\\" reason\"}\n");
+    fclose(sink);
+}
+
 static void test_disabled_is_silent(void)
 {
     static scan_buffer_t     scan;
@@ -350,6 +376,7 @@ int main(void)
     RUN(test_edge_cycle_matches_golden);
     RUN(test_guest_is_same_radio_not_own);
     RUN(test_cycle_starts_with_its_overrun);
+    RUN(test_scan_failed_line);
     RUN(test_disabled_is_silent);
     return test_finish();
 }

@@ -17,16 +17,19 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 - Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
   below.
 - A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
-  the same `cycle`. Only a `dropped` line can come between them. `cycle` is the schedule slot, so
-  it jumps over slots an overrun skipped (reported by `overrun`), slots whose scan failed (only in
-  the log) and, rarely, a scan the analyzer missed because the next one arrived first.
-- An `overrun` comes just before the `scan` of the first cycle after it. An overrun right before
+  the same `cycle`. Only a `dropped` line can come between them. A cycle whose scan fails is a
+  single `scan_failed` line instead. `cycle` is the schedule slot, so it jumps over slots an
+  overrun skipped (reported by `overrun`) and, rarely, a scan the analyzer missed because the next
+  one arrived first.
+- An `overrun` comes just before the `scan` or `scan_failed` of the first cycle after it. An overrun right before
   shutdown appears only in the log.
 - Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event
   goes out just before the next event that does get through. A `dropped` line inside a cycle
   means that cycle may be incomplete (the lost event could also be an `overrun`). One at the end of
   the stream reports losses that nothing followed.
 - If the reader goes away, the analyzer shuts down cleanly at its next write, with exit status 0.
+  Every cycle writes something: within a period while scans complete, or after the 30 s scan
+  timeout when a scan's results event never comes.
   Any other write error (a full disk, say) also stops it, with a failure status.
 
 ## Events
@@ -41,6 +44,7 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also when there's no signal reading. |
 | `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (APs left out of scoring: the connected AP and networks on its radio) |
+| `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`). |
 | `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
 | `dropped` | `count` (events lost) |
 | `shutdown` | `exit_code` |

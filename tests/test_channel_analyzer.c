@@ -294,21 +294,26 @@ typedef struct {
 
 static arig_t arig;
 
-/** Mimic a scanner publish. */
-static void arig_publish(uint64_t ts, uint64_t cycle, uint32_t skipped, uint64_t overruns)
+/** Mimic a scanner publish. @p failure NULL: a scan with results. */
+static void arig_publish(uint64_t ts, uint64_t cycle, uint32_t skipped, uint64_t overruns,
+                         const char *failure)
 {
     pthread_mutex_lock(&arig.mutex);
     arig.buf.timestamp_ns = ts;
     arig.buf.cycle        = cycle;
     arig.buf.skipped      = skipped;
     arig.buf.overruns     = overruns;
+    arig.buf.failure      = failure;
     pthread_cond_signal(&arig.cond);
     pthread_mutex_unlock(&arig.mutex);
 }
 
-/** The sink's text once it holds @p n analysis lines, or NULL after 2 s. */
-static const char *arig_wait_analyses(int n)
+/** The sink's text once it holds @p n lines of @p type, or NULL after 2 s. */
+static const char *arig_wait_type(const char *type, int n)
 {
+    char key[48];
+
+    snprintf(key, sizeof(key), "\"type\":\"%s\"", type);
     static char text[256 * 1024];
 
     for (int i = 0; i < 400; i++) {
@@ -320,7 +325,7 @@ static const char *arig_wait_analyses(int n)
             fclose(f);
         }
         text[len] = '\0';
-        for (const char *p = text; (p = strstr(p, "\"type\":\"analysis\"")) != NULL; p++) {
+        for (const char *p = text; (p = strstr(p, key)) != NULL; p++) {
             seen++;
         }
         if (seen >= n) {
@@ -346,25 +351,24 @@ static long overrun_skips(const char *text, long *lines)
     return sum;
 }
 
-static void test_missed_publish_keeps_its_overruns(void)
+/** Start an analyzer thread whose events go to a temporary file. */
+static int arig_start(void)
 {
-    int         fd;
-    long        lines;
-    const char *out;
+    int fd;
 
     memset(&arig, 0, sizeof(arig));
     snprintf(arig.path, sizeof(arig.path), "/tmp/wsa-events-XXXXXX");
     fd = mkstemp(arig.path);
     if (fd < 0) {
         CHECK(fd >= 0);
-        return;
+        return -1;
     }
     arig.sink = fdopen(fd, "w");
     if (!arig.sink) {
         CHECK(arig.sink != NULL);
         close(fd);
         unlink(arig.path);
-        return;
+        return -1;
     }
     pthread_mutex_init(&arig.mutex, NULL);
     pthread_cond_init(&arig.cond, NULL);
@@ -379,11 +383,40 @@ static void test_missed_publish_keeps_its_overruns(void)
         (void)log_capture_end();
         fclose(arig.sink);
         unlink(arig.path);
-        return;
+        return -1;
     }
 
-    arig_publish(1000000, 0, 0, 0);
-    out = arig_wait_analyses(1);
+    return 0;
+}
+
+/** Stop the rig and return its captured log. */
+static const char *arig_stop(void)
+{
+    const char *log;
+
+    pthread_cancel(arig.thread);              /* while it waits for the next publish */
+    pthread_join(arig.thread, NULL);
+    channel_analyzer_shutdown(arig.analyzer);
+    log = log_capture_end();
+    fclose(arig.sink);
+    unlink(arig.path);
+    pthread_cond_destroy(&arig.cond);
+    CHECK_EQ_INT(pthread_mutex_trylock(&arig.mutex), 0);   /* released on cancel */
+    pthread_mutex_unlock(&arig.mutex);
+    pthread_mutex_destroy(&arig.mutex);
+    return log;
+}
+
+static void test_missed_publish_keeps_its_overruns(void)
+{
+    long        lines;
+    const char *out;
+
+    if (arig_start() != 0) {
+        return;
+    }
+    arig_publish(1000000, 0, 0, 0, NULL);
+    out = arig_wait_type("analysis", 1);
     CHECK(out != NULL);
 
     /* Two publishes before the analyzer wakes: slot 2 (one skip) is
@@ -395,7 +428,7 @@ static void test_missed_publish_keeps_its_overruns(void)
     arig.buf.cycle = 4, arig.buf.skipped = 1, arig.buf.overruns = 2;
     pthread_cond_signal(&arig.cond);
     pthread_mutex_unlock(&arig.mutex);
-    out = arig_wait_analyses(2);
+    out = arig_wait_type("analysis", 2);
     CHECK(out != NULL);
     if (out) {
         CHECK(strstr(out, "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":2}\n"
@@ -404,8 +437,8 @@ static void test_missed_publish_keeps_its_overruns(void)
     }
 
     /* A later increase reports the difference, not the total. */
-    arig_publish(4000000, 7, 2, 4);
-    out = arig_wait_analyses(3);
+    arig_publish(4000000, 7, 2, 4, NULL);
+    out = arig_wait_type("analysis", 3);
     CHECK(out != NULL);
     if (out) {
         CHECK_EQ_INT(overrun_skips(out, &lines), 4);
@@ -414,16 +447,54 @@ static void test_missed_publish_keeps_its_overruns(void)
                           "{\"schema\":1,\"type\":\"scan\",\"cycle\":7,") != NULL);
     }
 
-    pthread_cancel(arig.thread);              /* while it waits for the next publish */
-    pthread_join(arig.thread, NULL);
-    channel_analyzer_shutdown(arig.analyzer);
-    (void)log_capture_end();
-    fclose(arig.sink);
-    unlink(arig.path);
-    pthread_cond_destroy(&arig.cond);
-    CHECK_EQ_INT(pthread_mutex_trylock(&arig.mutex), 0);   /* released on cancel */
-    pthread_mutex_unlock(&arig.mutex);
-    pthread_mutex_destroy(&arig.mutex);
+    (void)arig_stop();
+}
+
+
+static void test_failed_cycle_emits_scan_failed(void)
+{
+    const char       *out;
+    const char       *log;
+    analysis_result_t before, after;
+    long              lines;
+
+    if (arig_start() != 0) {
+        return;
+    }
+    add_ap(&arig.buf, 6, 2437, -40, BAND_2_4_GHZ);   /* so the analysis isn't empty */
+    arig_publish(1000000, 0, 0, 0, NULL);
+    CHECK(arig_wait_type("analysis", 1) != NULL);
+    CHECK_EQ_INT(channel_analyzer_get_results(arig.analyzer, &before), 0);
+
+    /* Slot 4 fails, after a publish the analyzer missed: three skips in all,
+       though this publish only carries its own one. */
+    arig_publish(2000000, 4, 1, 3, "SCAN_RESULTS failed");
+    out = arig_wait_type("scan_failed", 1);
+    CHECK(out != NULL);
+    if (out) {
+        CHECK(strstr(out, "{\"schema\":1,\"type\":\"overrun\",\"skipped\":3,\"total\":3}\n"
+                          "{\"schema\":1,\"type\":\"scan_failed\",\"cycle\":4,"
+                          "\"reason\":\"SCAN_RESULTS failed\"}\n") != NULL);
+        CHECK(strstr(out, "\"type\":\"scan\",\"cycle\":4") == NULL);
+    }
+    CHECK_EQ_INT(channel_analyzer_get_results(arig.analyzer, &after), 0);
+    CHECK_EQ_INT(after.best_channel_2_4ghz, before.best_channel_2_4ghz);
+    CHECK_NEAR(after.best_score_2_4ghz, before.best_score_2_4ghz, 1e-6);
+
+    arig_publish(3000000, 5, 0, 3, NULL);
+    out = arig_wait_type("analysis", 2);
+    CHECK(out != NULL);
+    if (out) {
+        CHECK_EQ_INT(overrun_skips(out, &lines), 3);   /* not reported twice */
+        CHECK_EQ_INT(lines, 1);
+        CHECK(strstr(out, "\"type\":\"scan\",\"cycle\":5,") != NULL);
+    }
+    log = arig_stop();
+    long analyses = 0;
+    for (const char *q = log; (q = strstr(q, "Analysis complete")) != NULL; q++) {
+        analyses++;
+    }
+    CHECK_EQ_INT(analyses, 2);                 /* the failed cycle isn't analyzed */
 }
 
 static void test_golden_basic_scan(void)
@@ -468,5 +539,6 @@ int main(void)
     RUN(test_next_address_block_counts);
     RUN(test_disconnected_link_excludes_nothing);
     RUN(test_missed_publish_keeps_its_overruns);
+    RUN(test_failed_cycle_emits_scan_failed);
     return test_finish();
 }

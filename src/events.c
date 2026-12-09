@@ -248,3 +248,17 @@ void events_shutdown(int exit_code)
     }
     emit("shutdown", ",\"exit_code\":%d}", exit_code);
 }
+
+void events_scan_failed(const scan_buffer_t *scan)
+{
+    char rs[JSON_STR_MAX];
+
+    if (!logger_events_enabled()) {
+        return;
+    }
+    if (scan->skipped > 0) {
+        events_overrun(scan->skipped, scan->overruns);
+    }
+    emit("scan_failed", ",\"cycle\":%llu,\"reason\":%s}",
+         (unsigned long long)scan->cycle, json_str(rs, scan->failure ? scan->failure : ""));
+}

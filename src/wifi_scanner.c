@@ -341,6 +341,11 @@ static int drain_pending_events(wifi_scanner_t *scanner)
     int drained = 0;
     int rc;
 
+    /* A re-attach that failed last cycle left no monitor connection. */
+    if (!scanner->monitor_conn && reattach_monitor(scanner) != 0) {
+        return -1;
+    }
+
     while ((rc = wpa_ctrl_pending(scanner->monitor_conn)) > 0) {
         event_len = sizeof(event_buf) - 1;
         if (wpa_ctrl_recv(scanner->monitor_conn, event_buf, &event_len) == 0) {
@@ -364,6 +369,14 @@ static int drain_pending_events(wifi_scanner_t *scanner)
     return 0;
 }
 
+/* Why a cycle published no results (scan_buffer_t.failure, JSON scan_failed). */
+#define FAIL_MONITOR      "monitor connection lost"
+#define FAIL_SCAN_REQUEST "SCAN request failed"
+#define FAIL_SCAN_REFUSED "SCAN not accepted"
+#define FAIL_NO_EVENT     "no scan results event"
+#define FAIL_DRIVER       "scan failed in the driver"
+#define FAIL_RESULTS      "SCAN_RESULTS failed"
+
 /* =========================================================================
  * Internal Helper: Wait for Scan Completion Event
  * ========================================================================= */
@@ -383,9 +396,10 @@ static int drain_pending_events(wifi_scanner_t *scanner)
  * added/removed) don't extend it. poll() is a cancellation point.
  *
  * @param scanner  Scanner context with the monitor connection.
- * @return 0 if scan-complete event received, -1 on failure/timeout.
+ * @return NULL once the scan-complete event arrives, else why it didn't
+ *         (FAIL_DRIVER, FAIL_NO_EVENT or FAIL_MONITOR).
  */
-static int wait_for_scan_complete(wifi_scanner_t *scanner)
+static const char *wait_for_scan_complete(wifi_scanner_t *scanner)
 {
     char            event_buf[256];
     size_t          event_len;
@@ -398,7 +412,7 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
     pfd.events = POLLIN;
     if (pfd.fd < 0) {
         LOG_ERR("wpa_ctrl_get_fd failed on monitor connection");
-        return -1;
+        return FAIL_MONITOR;
     }
 
     clock_gettime(CLOCK_MONOTONIC, &deadline);
@@ -421,7 +435,7 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
                 continue;
             }
             LOG_ERR("poll on monitor socket failed: %s", strerror(errno));
-            return -1;
+            return FAIL_MONITOR;
         }
         if (rc == 0) {
             break;                              /* timed out */
@@ -429,10 +443,10 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
             LOG_ERR("Monitor socket error (revents=0x%x)", (unsigned)pfd.revents);
             if (reattach_monitor(scanner) != 0) {
-                return -1;
+                return FAIL_MONITOR;
             }
             LOG_WRN("Monitor re-attached, but scan event was likely lost");
-            return -1;
+            return FAIL_MONITOR;
         }
 
         /* Drain everything that's queued; return on the first verdict. */
@@ -446,21 +460,21 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
 
             if (strstr(event_buf, "CTRL-EVENT-SCAN-RESULTS")) {
                 LOG_DBG("Scan complete event received");
-                return 0;
+                return NULL;
             }
             if (strstr(event_buf, "CTRL-EVENT-SCAN-FAILED")) {
                 LOG_ERR("Scan failed at driver/firmware level");
-                return -1;
+                return FAIL_DRIVER;
             }
         }
 
         if (rc < 0) {
             LOG_ERR("Monitor connection broken while waiting for scan event");
             if (reattach_monitor(scanner) != 0) {
-                return -1;
+                return FAIL_MONITOR;
             }
             LOG_WRN("Monitor re-attached, but scan event was likely lost");
-            return -1;
+            return FAIL_MONITOR;
         }
     }
 
@@ -468,7 +482,7 @@ static int wait_for_scan_complete(wifi_scanner_t *scanner)
         LOG_WRN("Timed out waiting for scan completion (%d ms)",
                 SCAN_COMPLETE_TIMEOUT_MS);
     }
-    return -1;
+    return FAIL_NO_EVENT;
 }
 
 /* =========================================================================
@@ -639,6 +653,21 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
     return 0;
 }
 
+/** Caller holds the buffer mutex. @p failure NULL: a scan with results. */
+static void publish_locked(wifi_scanner_t *scanner, const struct timespec *now,
+                           const char *failure)
+{
+    scan_buffer_t *b = scanner->shared_buffer;
+
+    b->timestamp_ns = (uint64_t)now->tv_sec * 1000000000ULL + (uint64_t)now->tv_nsec;
+    b->cycle        = scanner->cycles + scanner->overruns;
+    b->skipped      = scanner->unpublished_skips;
+    b->overruns     = scanner->overruns;
+    b->failure      = failure;
+    scanner->unpublished_skips = 0;
+    pthread_cond_signal(scanner->buffer_cond);
+}
+
 void *wifi_scanner_run(void *arg)
 {
     wifi_scanner_t *scanner = (wifi_scanner_t *)arg;
@@ -668,9 +697,12 @@ void *wifi_scanner_run(void *arg)
     clock_gettime(CLOCK_MONOTONIC, &next);
 
     while (scanner->running) {
+        const char *failure = NULL;
+
         if (drain_pending_events(scanner) != 0) {
             LOG_ERR("Monitor connection broken and re-attach failed, "
                     "retrying next cycle");
+            failure = FAIL_MONITOR;
             goto sleep;
         }
 
@@ -679,6 +711,7 @@ void *wifi_scanner_run(void *arg)
 
         if (send_command(scanner, "SCAN", reply, &reply_len) != 0) {
             LOG_ERR("Failed to trigger scan, retrying after interval");
+            failure = FAIL_SCAN_REQUEST;
             goto sleep;
         }
 
@@ -688,11 +721,13 @@ void *wifi_scanner_run(void *arg)
             LOG_DBG("SCAN busy -- previous scan still in progress, waiting for results");
         } else {
             LOG_WRN("Unexpected SCAN response: %s", reply);
+            failure = FAIL_SCAN_REFUSED;
             goto sleep;
         }
         
-        if (wait_for_scan_complete(scanner) != 0) {
-            LOG_WRN("Scan completion wait failed, will try SCAN_RESULTS anyway");
+        failure = wait_for_scan_complete(scanner);
+        if (failure) {
+            LOG_WRN("Scan completion wait failed: %s", failure);
             goto sleep;
         }
         clock_gettime(CLOCK_MONOTONIC, &scan_done);
@@ -700,6 +735,12 @@ void *wifi_scanner_run(void *arg)
         reply_len = sizeof(reply) - 1;
         if (send_command(scanner, "SCAN_RESULTS", reply, &reply_len) != 0) {
             LOG_ERR("Failed to retrieve scan results");
+            failure = FAIL_RESULTS;
+            goto sleep;
+        }
+        if (strncmp(reply, "FAIL", 4) == 0) {
+            LOG_ERR("SCAN_RESULTS refused: %s", reply);
+            failure = FAIL_RESULTS;
             goto sleep;
         }
 
@@ -724,24 +765,30 @@ void *wifi_scanner_run(void *arg)
             pthread_mutex_lock(scanner->buffer_mutex);
             memcpy(scanner->shared_buffer->entries, scanner->staging,
                    count * sizeof(scanner->staging[0]));
-            scanner->shared_buffer->count        = count;
-            scanner->shared_buffer->timestamp_ns =
-                (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
-            scanner->shared_buffer->cycle     = scanner->cycles + scanner->overruns;
-            scanner->shared_buffer->skipped   = scanner->unpublished_skips;
-            scanner->shared_buffer->overruns  = scanner->overruns;
+            scanner->shared_buffer->count     = count;
             scanner->shared_buffer->scan_ms   =
                 (uint32_t)(ts_diff_ns(&scan_done, &scan_start) / 1000000);
             scanner->shared_buffer->truncated = truncated;
             scanner->shared_buffer->link      = link;
-            scanner->unpublished_skips        = 0;
-            pthread_cond_signal(scanner->buffer_cond);
+            publish_locked(scanner, &now, NULL);
             pthread_mutex_unlock(scanner->buffer_mutex);
 
             LOG_INF("Scan complete: %zu APs found", count);
         }
         
         sleep:
+        if (failure) {
+            struct timespec now;
+
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            pthread_mutex_lock(scanner->buffer_mutex);
+            scanner->shared_buffer->count     = 0;
+            scanner->shared_buffer->scan_ms   = 0;
+            scanner->shared_buffer->truncated = 0;
+            memset(&scanner->shared_buffer->link, 0, sizeof(scanner->shared_buffer->link));
+            publish_locked(scanner, &now, failure);
+            pthread_mutex_unlock(scanner->buffer_mutex);
+        }
         {
             struct timespec now;
             uint32_t        skipped = 0;

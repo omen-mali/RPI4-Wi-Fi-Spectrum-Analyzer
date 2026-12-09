@@ -56,6 +56,7 @@ static int rig_start(int run)
     rig.buf.truncated = -1;
     rig.buf.skipped   = UINT32_MAX;
     rig.buf.overruns  = UINT64_MAX;
+    rig.buf.failure   = "junk";
     pthread_mutex_init(&rig.mutex, NULL);
     pthread_cond_init(&rig.cond, NULL);
     rig.scanner = wifi_scanner_init(CTRL_PATH, 1000, &rig.buf, &rig.mutex, &rig.cond);
@@ -89,6 +90,43 @@ static int wait_next_publish(uint64_t after, int ms, scan_buffer_t *out)
 static int wait_publish(int ms)
 {
     return wait_next_publish(0, ms, NULL);
+}
+
+/** As wait_next_publish(), but skip publishes whose failure isn't @p failed. */
+static int wait_publish_of(int failed, uint64_t after, int ms, scan_buffer_t *out)
+{
+    for (int tries = 0; tries < 10; tries++) {
+        if (wait_next_publish(after, ms, out) != 0) {
+            return -1;
+        }
+        if ((out->failure != NULL) == failed) {
+            return 0;
+        }
+        after = out->timestamp_ns;
+    }
+    return -1;
+}
+
+static void rig_stop(void);
+
+/**
+ * The rig's first publish, copied to @p out: slot 0's failure, published
+ * once (nothing more before slot 1) with the result fields cleared.
+ */
+static void first_failure(scan_buffer_t *out, int ms)
+{
+    scan_buffer_t again;
+
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, ms, out), 0);
+    CHECK_EQ_INT(wait_next_publish(out->timestamp_ns, 500, &again), -1);
+    rig_stop();
+    CHECK(out->failure != NULL);
+    CHECK_EQ_INT(out->cycle, 0);
+    CHECK_EQ_INT(out->count, 0);
+    CHECK_EQ_INT(out->scan_ms, 0);
+    CHECK_EQ_INT(out->truncated, 0);
+    CHECK_EQ_INT(out->link.connected, 0);
 }
 
 static uint64_t mono_ns(void)
@@ -138,6 +176,7 @@ static void test_cycle_publishes(void)
     CHECK_EQ_INT(published_count(), 8);
     rig_stop();
     const char *log = log_capture_end();
+    CHECK(rig.buf.failure == NULL);
     CHECK(log_contains(log, "Scan complete: 8 APs found"));
     CHECK_EQ_INT(fake_wpa_open_count(), 0);   /* shutdown closed both */
 }
@@ -159,10 +198,12 @@ static void test_scan_failed_event(void)
     script_ok();
     fake_wpa_set_scan_event("<3>CTRL-EVENT-SCAN-FAILED ret=-16");
     log_capture_begin();
-    CHECK_EQ_INT(rig_start(1), 0);
-    CHECK_EQ_INT(wait_publish(1500), -1);
-    rig_stop();
+    scan_buffer_t snap;
+    first_failure(&snap, 1500);
     const char *log = log_capture_end();
+    CHECK_STR(snap.failure, "scan failed in the driver");
+    CHECK_EQ_INT(snap.count, 0);
+    CHECK_EQ_INT(snap.cycle, 0);
     CHECK(log_contains(log, "Scan failed at driver/firmware level"));
     CHECK_EQ_INT(fake_wpa_call_count("SCAN_RESULTS"), 0);
 }
@@ -172,10 +213,10 @@ static void test_scan_event_timeout(void)
     script_ok();
     fake_wpa_set_scan_event(NULL);
     log_capture_begin();
-    CHECK_EQ_INT(rig_start(1), 0);
-    CHECK_EQ_INT(wait_publish(800), -1);
-    rig_stop();
+    scan_buffer_t snap;
+    first_failure(&snap, 800);
     const char *log = log_capture_end();
+    CHECK_STR(snap.failure, "no scan results event");
     CHECK(log_contains(log, "Timed out waiting for scan completion (300 ms)"));
 }
 
@@ -190,7 +231,76 @@ static void test_request_timeout(void)
     rig_stop();
     const char *log = log_capture_end();
     CHECK(log_contains(log, "wpa_ctrl_request('SCAN') timed out"));
-    CHECK_EQ_INT(rig.buf.timestamp_ns, 0);
+    CHECK_STR(rig.buf.failure, "SCAN request failed");
+    CHECK_EQ_INT(rig.buf.count, 0);
+}
+
+static void test_scan_not_accepted(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply("SCAN", 0, "FAIL\n");
+    log_capture_begin();
+    first_failure(&snap, 1500);
+    (void)log_capture_end();
+    CHECK_STR(snap.failure, "SCAN not accepted");
+}
+
+static void test_scan_results_timeout(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply("SCAN_RESULTS", -2, NULL);
+    log_capture_begin();
+    first_failure(&snap, 1500);
+    (void)log_capture_end();
+    CHECK_STR(snap.failure, "SCAN_RESULTS failed");
+}
+
+static void test_scan_results_fail_reply(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply("SCAN_RESULTS", 0, "FAIL\n");
+    log_capture_begin();
+    first_failure(&snap, 1500);
+    (void)log_capture_end();
+    CHECK_STR(snap.failure, "SCAN_RESULTS failed");
+}
+
+static void test_scan_results_failure(void)
+{
+    scan_buffer_t snap;
+
+    script_ok();
+    fake_wpa_set_reply("SCAN_RESULTS", -1, NULL);
+    log_capture_begin();
+    first_failure(&snap, 1500);
+    (void)log_capture_end();
+    CHECK_STR(snap.failure, "SCAN_RESULTS failed");
+    CHECK_EQ_INT(snap.count, 0);
+}
+
+static void test_monitor_lost(void)
+{
+    scan_buffer_t snap, next;
+
+    script_ok();
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(0), 0);
+    fake_wpa_break_monitor();
+    fake_wpa_fail_open_at(1);                 /* and the re-attach fails */
+    rig_run();
+    CHECK_EQ_INT(wait_next_publish(0, 1500, &snap), 0);
+    /* The next cycle re-attaches (no monitor left to drain) and scans. */
+    CHECK_EQ_INT(wait_publish_of(0, snap.timestamp_ns, 2500, &next), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_STR(snap.failure, "monitor connection lost");
+    CHECK_EQ_INT(next.count, 8);
 }
 
 static void test_broken_monitor_reattaches(void)
@@ -285,7 +395,7 @@ static void test_cycle_is_the_schedule_slot(void)
 
 static void test_failed_attempt_keeps_slot_and_skips(void)
 {
-    scan_buffer_t first, second;
+    scan_buffer_t first, failed, second;
 
     script_ok();
     fake_wpa_set_delay("STATUS", 1300);       /* the first cycle overruns */
@@ -295,15 +405,19 @@ static void test_failed_attempt_keeps_slot_and_skips(void)
     fake_wpa_set_delay("STATUS", 0);
     fake_wpa_set_reply("SCAN_RESULTS", -1, NULL);   /* the next attempt fails, */
     fake_wpa_set_delay("SCAN_RESULTS", 1300);       /* and overruns too */
-    CHECK_EQ_INT(fake_wpa_wait_calls("SCAN_RESULTS", 2, 5000), 0);
+    CHECK_EQ_INT(wait_publish_of(1, first.timestamp_ns, 5000, &failed), 0);
     fake_wpa_set_delay("SCAN_RESULTS", 0);
     fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
-    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 5000, &second), 0);
+    CHECK_EQ_INT(wait_publish_of(0, failed.timestamp_ns, 5000, &second), 0);
     rig_stop();
     (void)log_capture_end();
-    CHECK(second.skipped >= 2);               /* both overruns, carried past the failure */
-    CHECK_EQ_INT(second.cycle, first.cycle + 2 + second.skipped);
-    CHECK_EQ_INT(second.overruns, second.skipped);
+    /* The failed slot publishes the first overrun, and the next one the second. */
+    CHECK_STR(failed.failure, "SCAN_RESULTS failed");
+    CHECK(failed.skipped >= 1);
+    CHECK_EQ_INT(failed.cycle, first.cycle + 1 + failed.skipped);
+    CHECK(second.skipped >= 1);
+    CHECK_EQ_INT(second.cycle, failed.cycle + 1 + second.skipped);
+    CHECK_EQ_INT(second.overruns, failed.skipped + second.skipped);
 }
 
 static void test_signal_poll_failure_keeps_link(void)
@@ -375,7 +489,7 @@ static void test_failed_reopen_recovers_next_request(void)
     rig_run();
     CHECK_EQ_INT(fake_wpa_wait_calls("SCAN_RESULTS", 1, 2000), 0);
     fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
-    CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
+    CHECK_EQ_INT(wait_publish_of(0, 0, 3000, &snap), 0);
     rig_stop();
     const char *log = log_capture_end();
     CHECK(log_contains(log, "Could not reopen the control connection"));
@@ -458,6 +572,11 @@ int main(void)
     RUN(test_scan_failed_event);
     RUN(test_scan_event_timeout);
     RUN(test_request_timeout);
+    RUN(test_scan_not_accepted);
+    RUN(test_scan_results_failure);
+    RUN(test_scan_results_timeout);
+    RUN(test_scan_results_fail_reply);
+    RUN(test_monitor_lost);
     RUN(test_broken_monitor_reattaches);
     RUN(test_truncation_warning);
     RUN(test_cycle_publishes_link);

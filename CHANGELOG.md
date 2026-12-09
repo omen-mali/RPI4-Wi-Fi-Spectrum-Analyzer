@@ -8,6 +8,14 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** The AP the Pi is connected to, and networks that look like they share its radio
+  (such as a guest network: same frequency, BSSID differing only in the first octet or within
+  the last octet's block of 16), no longer count as interference, on their own channel or in the
+  2.4 GHz overlap penalty. The recommended channel, and each channel's AP count and score in the
+  log, now rate channels for that AP given its neighbours, so the same scan can recommend a
+  different channel. No setup changes are needed.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed

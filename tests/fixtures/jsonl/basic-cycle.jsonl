@@ -14,11 +14,11 @@
 {"schema":1,"type":"channel","cycle":3,"ch":4,"freq":2427,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":54.0}
 {"schema":1,"type":"channel","cycle":3,"ch":5,"freq":2432,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":52.0}
 {"schema":1,"type":"channel","cycle":3,"ch":6,"freq":2437,"band":"2.4","aps":3,"avg_dbm":-63,"max_dbm":-50,"score":28.0}
-{"schema":1,"type":"channel","cycle":3,"ch":7,"freq":2442,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":54.0}
-{"schema":1,"type":"channel","cycle":3,"ch":8,"freq":2447,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":58.0}
-{"schema":1,"type":"channel","cycle":3,"ch":9,"freq":2452,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":62.0}
-{"schema":1,"type":"channel","cycle":3,"ch":10,"freq":2457,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":66.0}
-{"schema":1,"type":"channel","cycle":3,"ch":11,"freq":2462,"band":"2.4","aps":1,"avg_dbm":-65,"max_dbm":-65,"score":40.5}
+{"schema":1,"type":"channel","cycle":3,"ch":7,"freq":2442,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":56.0}
+{"schema":1,"type":"channel","cycle":3,"ch":8,"freq":2447,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":62.0}
+{"schema":1,"type":"channel","cycle":3,"ch":9,"freq":2452,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":68.0}
+{"schema":1,"type":"channel","cycle":3,"ch":10,"freq":2457,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":74.0}
+{"schema":1,"type":"channel","cycle":3,"ch":11,"freq":2462,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":95.0}
 {"schema":1,"type":"channel","cycle":3,"ch":36,"freq":5180,"band":"5","aps":1,"avg_dbm":-55,"max_dbm":-55,"score":30.5}
 {"schema":1,"type":"channel","cycle":3,"ch":40,"freq":5200,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":85.0}
 {"schema":1,"type":"channel","cycle":3,"ch":44,"freq":5220,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":85.0}
@@ -41,4 +41,4 @@
 {"schema":1,"type":"channel","cycle":3,"ch":157,"freq":5785,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":85.0}
 {"schema":1,"type":"channel","cycle":3,"ch":161,"freq":5805,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":85.0}
 {"schema":1,"type":"channel","cycle":3,"ch":165,"freq":5825,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":85.0}
-{"schema":1,"type":"analysis","cycle":3,"best_24_ch":10,"best_24_score":66.0,"best_5_ch":40,"best_5_score":85.0,"excluded_bssid":"02:00:00:00:00:06","excluded_aps":1}
+{"schema":1,"type":"analysis","cycle":3,"best_24_ch":11,"best_24_score":95.0,"best_5_ch":40,"best_5_score":85.0,"excluded_bssid":"02:00:00:00:00:06","excluded_aps":1}

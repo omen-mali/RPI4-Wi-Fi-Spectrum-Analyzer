@@ -17,8 +17,8 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
   below.
 - A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
   the same `cycle`. Only a `dropped` line can come between them. `cycle` is the schedule slot, so
-  it jumps over slots an overrun skipped (reported by `overrun`) and slots whose scan failed (only
-  in the log).
+  it jumps over slots an overrun skipped (reported by `overrun`), slots whose scan failed (only in
+  the log) and, rarely, a scan the analyzer missed because the next one arrived first.
 - An `overrun` comes just before the `scan` of the first cycle after it. An overrun right before
   shutdown appears only in the log.
 - Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event
@@ -35,16 +35,17 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 | --- | --- |
 | `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns` |
 | `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of wpa_supplicant's 4096-byte cap, so the AP list is probably cut short) |
-| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on the same radio, such as a guest network) |
+| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on the same radio, such as a guest network: the same frequency, and a BSSID that may differ in its first octet and within the last octet's block of 16. A heuristic, so a separate same-vendor AP in that block would match too) |
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also when there's no signal reading. |
 | `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (APs left out of scoring: the connected AP and networks on its radio) |
-| `overrun` | `skipped` (slots skipped since the previous cycle), `total` (since start) |
+| `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
 | `dropped` | `count` (events lost) |
 | `shutdown` | `exit_code` |
 
 Numbers without a type above are integers. `channel` lists only the channels the regulatory
-domain allows, and `aps` doesn't count the excluded APs.
+domain allows. `aps` and `score` leave out every `same_radio` AP, so the scores rate each channel
+for the connected AP given its neighbours.
 
 `ssid` is wpa_supplicant's escaped text, JSON-escaped on top. It writes a byte it can't print as
 `\xNN`, and `\\`, `\"`, `\e`, `\n`, `\r` and `\t` as two characters, so `\xNN` in the text arrives as

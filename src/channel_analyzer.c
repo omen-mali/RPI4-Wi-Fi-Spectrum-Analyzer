@@ -48,7 +48,9 @@
  */
 
 #include "channel_analyzer.h"
+#include "events.h"
 #include "logger.h"
+#include "scan_parse.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -165,8 +167,9 @@ struct channel_analyzer {
  * @brief Fill one channel_metric_t from the scan results for that channel.
  *
  *   1. Initialize ap_count = 0, signal sum to 0, max_signal to -128.
- *   2. For each AP whose frequency matches this channel's frequency,
- *      increment ap_count, accumulate signal for averaging, track max.
+ *   2. For each AP whose frequency matches this channel's frequency, except
+ *      the connected AP's radio (scan_is_same_radio()), increment ap_count,
+ *      accumulate signal for averaging, track max.
  *   3. Compute avg_signal_dbm = total_signal / ap_count (if ap_count > 0).
  */
 static void fill_channel_metric(channel_metric_t *metric,
@@ -184,7 +187,8 @@ static void fill_channel_metric(channel_metric_t *metric,
     metric->score          = 0.0f;
 
     for (size_t ap = 0; ap < scan_data->count; ap++) {
-        if (scan_data->entries[ap].freq_mhz == info->center_freq_mhz) {
+        if (scan_data->entries[ap].freq_mhz == info->center_freq_mhz &&
+            !scan_is_same_radio(&scan_data->entries[ap], &scan_data->link)) {
             metric->ap_count++;
             signal_sum += scan_data->entries[ap].signal_dbm;
 
@@ -262,7 +266,8 @@ static int is_non_dfs_5ghz(uint8_t channel)
  * In the 2.4 GHz band, each channel occupies ~22 MHz and channels are
  * spaced 5 MHz apart. So channel N overlaps with channels N-4 to N+4.
  *
- * For each AP detected on an overlapping (but different) channel:
+ * For each AP detected on an overlapping (but different) channel, except
+ * the connected AP's radio:
  *   penalty += weight * (5 - abs(our_channel - ap_channel)) / 5.0
  *
  * This gives maximum penalty for the same channel (handled by ap_count)
@@ -288,7 +293,8 @@ static float compute_overlap_penalty(uint8_t target_channel,
 
         int ch_diff = abs((int)target_channel - (int)scan_data->entries[i].channel);
 
-        if (ch_diff > 0 && ch_diff <= 4) {
+        if (ch_diff > 0 && ch_diff <= 4 &&
+            !scan_is_same_radio(&scan_data->entries[i], &scan_data->link)) {
             float proximity = (5.0f - (float)ch_diff) / 5.0f;
             penalty += proximity;
         }
@@ -436,10 +442,16 @@ channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
     return analyzer;
 }
 
+static void unlock_mutex(void *mutex)
+{
+    pthread_mutex_unlock((pthread_mutex_t *)mutex);
+}
+
 void *channel_analyzer_run(void *arg)
 {
     channel_analyzer_t *analyzer = (channel_analyzer_t *)arg;
     uint64_t last_seen_ts = 0;   /* timestamp_ns of the last scan analyzed */
+    uint64_t reported_overruns = 0;
 
     LOG_INF("Analyzer thread started");
 
@@ -451,7 +463,12 @@ void *channel_analyzer_run(void *arg)
          * means "nothing new". A scan that finds 0 APs is still a new
          * result and gets analyzed.
          */
+        scan_buffer_t local_copy;
+
         pthread_mutex_lock(analyzer->buffer_mutex);
+        /* Cancelled in pthread_cond_wait, the thread holds the mutex again,
+           and main destroys it after the join. */
+        pthread_cleanup_push(unlock_mutex, analyzer->buffer_mutex);
 
         while (analyzer->shared_buffer->timestamp_ns == last_seen_ts &&
                analyzer->running) {
@@ -459,10 +476,9 @@ void *channel_analyzer_run(void *arg)
         }
 
         // Copy scan data locally (minimize lock hold time)
-        scan_buffer_t local_copy;
         memcpy(&local_copy, analyzer->shared_buffer, sizeof(scan_buffer_t));
         last_seen_ts = local_copy.timestamp_ns;
-        pthread_mutex_unlock(analyzer->buffer_mutex);
+        pthread_cleanup_pop(1);
 
         analysis_result_t result;
         channel_analyzer_analyze(analyzer->regdomain, &local_copy, &result);
@@ -477,6 +493,12 @@ void *channel_analyzer_run(void *arg)
                 "Best 5GHz=ch%u (score=%.1f)",
                 result.best_channel_2_4ghz, result.best_score_2_4ghz,
                 result.best_channel_5ghz, result.best_score_5ghz);
+
+        /* A publish this loop never saw took its skipped count with it, so
+           report everything since the last overrun event instead. */
+        local_copy.skipped = (uint32_t)(local_copy.overruns - reported_overruns);
+        reported_overruns  = local_copy.overruns;
+        events_cycle(&local_copy, &result);
 
         // Print full channel table for debugging
         for (size_t i = 0; i < result.channel_count; i++) {

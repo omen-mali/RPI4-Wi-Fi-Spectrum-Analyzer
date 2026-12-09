@@ -300,6 +300,76 @@ static void test_signal_poll_bad_numbers(void)
     }
 }
 
+static void test_same_radio(void)
+{
+    static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
+        { "02:00:00:00:00:06", 2462, 1 },   /* the connected AP */
+        { "02:00:00:00:00:06", 5180, 1 },   /* the same BSSID wherever it's seen */
+        { "06:00:00:00:00:06", 2462, 1 },   /* first octet differs */
+        { "02:00:00:00:00:07", 2462, 1 },   /* last octet differs */
+        { "06:00:00:00:00:07", 2462, 1 },   /* both */
+        { "02:00:00:11:22:06", 2462, 0 },   /* middle octets differ */
+        { "02:00:00:00:00:0f", 2462, 1 },   /* the last of its block of 16 */
+        { "02:00:00:00:00:16", 2462, 0 },   /* the next block: another radio */
+        { "02:00:00:00:01:06", 2462, 0 },   /* octet 5 differs */
+        { "02:00:00:00:00:07", 2437, 0 },   /* another frequency */
+        { "02:00:00:00:00", 2462, 0 },      /* malformed */
+        { "gg:00:00:00:00:07", 2462, 0 },   /* not hex */
+        { "02-00:00:00:00:07", 2462, 0 },   /* wrong separator */
+    };
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    link.connected = 1;
+    link.freq_mhz  = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:06");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&e, 0, sizeof(e));
+        snprintf(e.bssid, sizeof(e.bssid), "%s", cases[i].bssid);
+        e.freq_mhz = cases[i].freq;
+        TEST_RECORD_(scan_is_same_radio(&e, &link) == cases[i].want,
+                     "case %zu: %s @ %u", i, cases[i].bssid, (unsigned)cases[i].freq);
+    }
+
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0A");
+    e.freq_mhz = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+    CHECK_EQ_INT(scan_is_same_radio(&e, &link), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:0A:00:00:00:0b");    /* a guest, middle in caps */
+    snprintf(link.bssid, sizeof(link.bssid), "02:0a:00:00:00:0a");
+    CHECK_EQ_INT(scan_is_same_radio(&e, &link), 1);
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+
+    e.freq_mhz = 0;
+    link.freq_mhz = 0;                 /* no frequency on either side: only the exact BSSID */
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0b");
+    CHECK_EQ_INT(scan_is_same_radio(&e, &link), 0);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0a");
+    CHECK_EQ_INT(scan_is_same_radio(&e, &link), 1);
+
+    link.connected = 0;
+    CHECK_EQ_INT(scan_is_same_radio(&e, &link), 0);
+}
+
+static void test_connected_bssid(void)
+{
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    memset(&e, 0, sizeof(e));
+    link.connected = 1;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0A");
+    CHECK_EQ_INT(scan_is_connected_bssid(&e, &link), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0b");   /* a sibling isn't it */
+    CHECK_EQ_INT(scan_is_connected_bssid(&e, &link), 0);
+    snprintf(link.bssid, sizeof(link.bssid), "bad");
+    snprintf(e.bssid, sizeof(e.bssid), "bad");                 /* equal but not a MAC */
+    CHECK_EQ_INT(scan_is_connected_bssid(&e, &link), 0);
+}
+
 int main(void)
 {
     RUN(test_parse_basic);
@@ -320,5 +390,7 @@ int main(void)
     RUN(test_signal_poll);
     RUN(test_signal_poll_fail_clears_signal);
     RUN(test_signal_poll_bad_numbers);
+    RUN(test_same_radio);
+    RUN(test_connected_bssid);
     return test_finish();
 }

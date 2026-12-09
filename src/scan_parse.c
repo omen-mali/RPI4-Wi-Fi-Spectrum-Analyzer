@@ -286,3 +286,52 @@ void scan_parse_signal_poll(char *reply, link_info_t *out)
         }
     }
 }
+
+/** Parse "aa:bb:cc:dd:ee:ff" (any case) into @p out. @return 1, or 0 if malformed. */
+static int parse_mac(const char *s, unsigned char out[6])
+{
+    for (size_t i = 0; i < 6; i++) {
+        const char *p = s + 3 * i;
+        int         v = 0;
+
+        for (int k = 0; k < 2; k++) {
+            char c = p[k];
+            int  d = (c >= '0' && c <= '9') ? c - '0' :
+                     (c >= 'a' && c <= 'f') ? c - 'a' + 10 :
+                     (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+            if (d < 0) {
+                return 0;
+            }
+            v = v * 16 + d;
+        }
+        if (p[2] != (i < 5 ? ':' : '\0')) {
+            return 0;
+        }
+        out[i] = (unsigned char)v;
+    }
+    return 1;
+}
+
+int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link)
+{
+    unsigned char a[6], b[6];
+
+    return link->connected && parse_mac(e->bssid, a) && parse_mac(link->bssid, b) &&
+           memcmp(a, b, sizeof(a)) == 0;
+}
+
+int scan_is_same_radio(const scan_result_t *e, const link_info_t *link)
+{
+    unsigned char a[6], b[6];
+
+    if (!link->connected || !parse_mac(e->bssid, a) || !parse_mac(link->bssid, b)) {
+        return 0;
+    }
+    if (memcmp(a, b, sizeof(a)) == 0) {
+        return 1;
+    }
+    /* Octets 2-5 equal, and the last octet in the same block of 16. Separate
+       APs from one vendor usually sit in different blocks. */
+    return link->freq_mhz != 0 && e->freq_mhz == link->freq_mhz &&
+           memcmp(a + 1, b + 1, 4) == 0 && (a[5] & 0xF0) == (b[5] & 0xF0);
+}

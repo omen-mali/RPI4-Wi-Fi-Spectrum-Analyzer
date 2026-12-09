@@ -8,11 +8,11 @@
 
 #include "events.h"
 #include "logger.h"
+#include "scan_parse.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 
 /* Room for a fully escaped SSID (6 bytes per byte) plus quotes. */
 #define JSON_STR_MAX  (6 * MAX_SSID_LEN + 3)
@@ -132,30 +132,25 @@ void events_start(const char *iface, const char *country,
          json_str(rcs, radio_country), period_ms, wake_tolerance_ns);
 }
 
-static int is_own(const scan_buffer_t *scan, size_t i)
-{
-    return scan->link.connected &&
-           strcasecmp(scan->entries[i].bssid, scan->link.bssid) == 0;
-}
-
-/** @return How many entries are the connected AP. */
+/** @return How many entries are on the connected AP's radio (left out of scoring). */
 static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
 {
     char   bs[JSON_STR_MAX], ss[JSON_STR_MAX];
-    size_t own_count = 0;
+    size_t excluded = 0;
 
     for (size_t i = 0; i < scan->count; i++) {
         const scan_result_t *e = &scan->entries[i];
-        int own = is_own(scan, i);
+        int own = scan_is_connected_bssid(e, &scan->link);
+        int same_radio = scan_is_same_radio(e, &scan->link);
 
-        own_count += (size_t)own;
+        excluded += (size_t)same_radio;
         emit("ap", ",\"cycle\":%llu,\"bssid\":%s,\"ssid\":%s,\"freq\":%u,"
              "\"ch\":%u,\"band\":\"%s\",\"dbm\":%d,\"own\":%s,\"same_radio\":%s}",
              cycle, json_str(bs, e->bssid), json_str(ss, e->ssid),
              (unsigned)e->freq_mhz, (unsigned)e->channel, band_name(e->band),
-             (int)e->signal_dbm, json_bool(own), json_bool(own));
+             (int)e->signal_dbm, json_bool(own), json_bool(same_radio));
     }
-    return own_count;
+    return excluded;
 }
 
 static void emit_link(const link_info_t *l, unsigned long long cycle)
@@ -230,11 +225,11 @@ void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
          "\"ap_count\":%zu,\"truncated\":%s}",
          cycle, (unsigned long long)(scan->timestamp_ns / 1000000ULL),
          scan->scan_ms, scan->count, json_bool(scan->truncated));
-    size_t own = emit_aps(scan, cycle);
+    size_t excluded = emit_aps(scan, cycle);
 
     emit_link(&scan->link, cycle);
     emit_channels(result, cycle);
-    emit_analysis(scan, result, cycle, own);
+    emit_analysis(scan, result, cycle, excluded);
 }
 
 void events_overrun(uint32_t skipped, uint64_t total)

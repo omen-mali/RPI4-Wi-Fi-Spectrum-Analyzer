@@ -50,4 +50,19 @@ void scan_parse_status(char *reply, link_info_t *out);
  */
 void scan_parse_signal_poll(char *reply, link_info_t *out);
 
+/** Whether @p e is the AP @p link is associated with (same BSSID, any case). */
+int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link);
+
+/**
+ * @brief Whether @p e is the connected AP or another network on its radio,
+ *        such as a guest network.
+ *
+ * A sibling is on the same frequency, with a BSSID that may differ in its
+ * first octet and within the last octet's block of 16 (…:50-…:5f), which is
+ * how routers number extra networks on one radio. A heuristic: a separate
+ * same-vendor AP in the same block would match too. Malformed BSSIDs never
+ * match.
+ */
+int scan_is_same_radio(const scan_result_t *e, const link_info_t *link);
+
 #endif /* WIFI_SPECTRUM_SCAN_PARSE_H */

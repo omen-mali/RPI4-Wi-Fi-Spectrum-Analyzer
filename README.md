@@ -155,12 +155,15 @@ sudo ~/bin/wifi-analyzer -i <iface>      # other interface
 | `-c <CC>` | `CA` (`WIFI_COUNTRY_DEFAULT` in `config.h`) | Regulatory domain: only channels legal there are recommended. Built-in tables: `CA`, `US`, `00` (world). Unknown codes fall back to `00`. |
 | `-p <ms>` | `10000` (`SCAN_PERIOD_MS`) | Fixed scan period, SCAN to SCAN (1000-600000). Scans start on an absolute CLOCK_MONOTONIC schedule, so scan duration doesn't affect the rate. A cycle that runs past its deadline skips the missed slot(s) and logs an overrun. |
 | `-T <ns>` | `0` (`WAKE_TOLERANCE_NS_DEFAULT`) | Wake timer for the schedule. `0`: `clock_nanosleep`, aligned to the 1 ms system tick (wakes up to ~1 ms late). `1`-`999999`: QNX high-resolution timer with that tolerance (measured 5-11 µs late with `-T 1000`). Needs root. The tick itself can't be changed at run time on QNX 8. |
+| `-j` | off | Also write JSON events to stdout, one object per line ([docs/JSON-OUTPUT.md](docs/JSON-OUTPUT.md)). Exits with an error if they can't be written. |
+| `-J` | off | As `-j`, but keeps scanning with a warning if JSON output can't be enabled. |
 
 Canada, for example, excludes 2.4 GHz channels 12-14 and 5 GHz channels 120-128 (weather radar).
 At startup the app reads wpa_supplicant's `country` and warns if it's unset or differs from `-c`.
 The radio's own regulatory domain comes only from `country=` in `/boot/wpa_supplicant.conf`.
 
-The application logs to stderr. Press `Ctrl+C` to stop.
+The application logs to stderr. Press `Ctrl+C` to stop. With `-j`, it also stops when the reader
+of its JSON output closes the pipe.
 
 ### Troubleshooting
 
@@ -248,6 +251,8 @@ Versions are `MAJOR.MINOR.PATCH` ([Semantic Versioning](https://semver.org/)). T
 what upgrading asks of you, and isn't necessarily indicative of how big the change was. What it protects:
 
 - the app's options, defaults, regulatory tables and log line format
+- the `-j` event format ([docs/JSON-OUTPUT.md](docs/JSON-OUTPUT.md), whose Changes section says
+  which changes are minor and which raise `schema`)
 - the documented scripts: their names, options, `local.env` keys and release asset names
 - what the target needs: QNX version, `/boot` settings, root abilities
 
@@ -312,6 +317,7 @@ result by eye before committing it.
 ├── CHANGELOG.md                      Changes per release
 ├── docs/
 │   ├── DESIGN.md                     Why it's built this way
+│   ├── JSON-OUTPUT.md                The -j event format (the contract with UIs)
 │   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
@@ -332,6 +338,7 @@ result by eye before committing it.
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
+│   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
 │   ├── scan_parse.h                  SCAN_RESULTS parsing
 │   ├── schedule.h                    Fixed-rate schedule maths
@@ -342,6 +349,7 @@ result by eye before committing it.
 │   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
+│   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
 │   ├── scan_parse.c                  SCAN_RESULTS rows -> scan entries
 │   ├── schedule.c                    Next wake time and skipped slots

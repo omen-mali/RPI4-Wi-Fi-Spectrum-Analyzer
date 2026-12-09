@@ -25,7 +25,8 @@
 #include <unistd.h>
 
 static atomic_int sink_error_calls;
-static void on_sink_error(void);
+static atomic_int sink_error_errno;
+static void on_sink_error(int err);
 
 #define DROPPED_KEY "{\"schema\":1,\"type\":\"dropped\",\"count\":"
 
@@ -399,6 +400,7 @@ static void test_events_failed_note_skips_its_line(void)
     atomic_store(&cookie_calls, 0);
     atomic_store(&cookie_release, 0);
     atomic_store(&sink_error_calls, 0);
+    atomic_store(&sink_error_errno, 0);
     cookie_len = 0;
 
     log_capture_begin();
@@ -419,15 +421,17 @@ static void test_events_failed_note_skips_its_line(void)
     cookie_buf[cookie_len] = '\0';
     CHECK_STR(cookie_buf, "{\"first\":1}\n");   /* no analysis without its note */
     CHECK_EQ_INT(atomic_load(&sink_error_calls), 1);
+    CHECK_EQ_INT(atomic_load(&sink_error_errno), EIO);
     fclose(sink);
 }
 
 static atomic_int handler_saw_enabled;
 
 /** Calls back into the logger, so a handler run under the ring mutex deadlocks. */
-static void on_sink_error(void)
+static void on_sink_error(int err)
 {
     atomic_store(&handler_saw_enabled, logger_events_enabled());
+    atomic_store(&sink_error_errno, err);
     atomic_fetch_add(&sink_error_calls, 1);
 }
 
@@ -454,6 +458,7 @@ static void run_sink_error(int unbuffered)
     }
 
     atomic_store(&sink_error_calls, 0);
+    atomic_store(&sink_error_errno, 0);
     atomic_store(&handler_saw_enabled, -1);
     log_capture_begin();
     logger_events_enable(sink, on_sink_error);
@@ -468,6 +473,7 @@ static void run_sink_error(int unbuffered)
 
     CHECK_EQ_INT(atomic_load(&sink_error_calls), 1);
     CHECK_EQ_INT(atomic_load(&handler_saw_enabled), 0);
+    CHECK_EQ_INT(atomic_load(&sink_error_errno), EPIPE);
     fclose(sink);
 }
 

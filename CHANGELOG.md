@@ -8,6 +8,10 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Added
+- `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), and `-J` does
+  the same but keeps scanning if JSON output can't be enabled.
+
 ### Changed
 - **Breaking:** The AP the Pi is connected to, and networks that look like they share its radio
   (such as a guest network: same frequency, BSSID differing only in the first octet or within
@@ -15,6 +19,10 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
   2.4 GHz overlap penalty. The recommended channel, and each channel's AP count and score in the
   log, now rate channels for that AP given its neighbours, so the same scan can recommend a
   different channel. No setup changes are needed.
+
+### Fixed
+- The analyzer stops on SIGINT and SIGTERM even when started with them ignored, as a shell script's
+  background job is, so `slay -s SIGINT` works on a backgrounded run.
 
 ## [1.0.1] - 2026-12-06
 

@@ -41,6 +41,7 @@
  */
 
 #include "config.h"
+#include "events.h"
 #include "logger.h"
 #include "wifi_scanner.h"
 #include "channel_analyzer.h"
@@ -56,6 +57,7 @@
 #include <sched.h>
 #include <time.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 /*
@@ -209,6 +211,12 @@ static int block_termination_signals(sigset_t *wait_set)
         return -1;
     }
 
+    /* A shell script's background job starts with SIGINT ignored, and
+       sigwait() never returns an ignored signal. Blocked first, so the
+       default action can't run. */
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+
     return 0;
 }
 
@@ -220,7 +228,7 @@ static void print_usage(const char *prog)
 {
     fprintf(stderr,
             "Wi-Fi Spectrum Analyzer v" APP_VERSION "\n"
-            "Usage: %s [-i <interface>] [-c <country>] [-p <period_ms>] [-T <tolerance_ns>]\n"
+            "Usage: %s [-i <interface>] [-c <country>] [-p <period_ms>] [-T <tolerance_ns>] [-j|-J]\n"
             "  -i <interface>  Wi-Fi interface whose wpa_supplicant control socket\n"
             "                  to use (default: %s -> %s/%s)\n"
             "  -c <country>    ISO 3166-1 alpha-2 regulatory domain used to pick\n"
@@ -229,6 +237,9 @@ static void print_usage(const char *prog)
             "                  range %u..%u)\n"
             "  -T <tol_ns>     Wake timer: 0 = tick-aligned clock_nanosleep (default),\n"
             "                  1..%u = QNX high-resolution timer with that tolerance\n"
+            "  -j              Write JSON events to stdout (docs/JSON-OUTPUT.md), and\n"
+            "                  exit with an error if they can't be written\n"
+            "  -J              As -j, but keep scanning with a warning instead\n"
             "  -h              Show this help\n",
             prog, WIFI_IFACE_DEFAULT, WPA_CTRL_DIR, WIFI_IFACE_DEFAULT,
             WIFI_COUNTRY_DEFAULT, SCAN_PERIOD_MS, SCAN_PERIOD_MS_MIN,
@@ -243,11 +254,13 @@ static void print_usage(const char *prog)
  * @param[out] country        Receives the -c value (or the default).
  * @param[out] period_ms      Receives the -p value (or SCAN_PERIOD_MS).
  * @param[out] tolerance_ns   Receives the -T value (or WAKE_TOLERANCE_NS_DEFAULT).
+ * @param[out] iface_out      Receives the -i value (or WIFI_IFACE_DEFAULT).
+ * @param[out] json_out       Receives 1 with -j, 2 with -J, else 0.
  * @return 0 to continue, 1 if help was printed, -1 on invalid arguments.
  */
 static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_len,
                       const char **country, uint32_t *period_ms,
-                      uint32_t *tolerance_ns)
+                      uint32_t *tolerance_ns, const char **iface_out, int *json_out)
 {
     const char *iface = WIFI_IFACE_DEFAULT;
     int opt;
@@ -256,8 +269,9 @@ static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_
     *country   = WIFI_COUNTRY_DEFAULT;
     *period_ms = SCAN_PERIOD_MS;
     *tolerance_ns = WAKE_TOLERANCE_NS_DEFAULT;
+    *json_out  = 0;
 
-    while ((opt = getopt(argc, argv, "i:c:p:T:h")) != -1) {
+    while ((opt = getopt(argc, argv, "i:c:p:T:jJh")) != -1) {
         switch (opt) {
         case 'i':
             iface = optarg;
@@ -300,6 +314,12 @@ static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_
             *tolerance_ns = (uint32_t)v;
             break;
         }
+        case 'j':
+            *json_out = 1;
+            break;
+        case 'J':
+            *json_out = 2;
+            break;
         case 'h':
             print_usage(argv[0]);
             return 1;
@@ -321,7 +341,33 @@ static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_
         return -1;
     }
 
+    *iface_out = iface;
     return 0;
+}
+
+static atomic_int shutting_down;
+static atomic_int events_failed;
+
+/**
+ * @brief -j's output failed: stop as if signalled.
+ *
+ * Runs on the logger's writer thread. SIGTERM is blocked everywhere and
+ * collected by main's sigwait(), so this becomes the usual clean shutdown.
+ * A closed reader (EPIPE) is a normal way to stop, any other error a
+ * failed run. Once shutdown has begun, a reader leaving changes nothing.
+ */
+static void on_events_closed(int err)
+{
+    if (atomic_load(&shutting_down)) {
+        return;
+    }
+    if (err == EPIPE) {
+        LOG_WRN("Event output closed, stopping");
+    } else {
+        LOG_ERR("Event output failed (%s), stopping", strerror(err));
+        atomic_store(&events_failed, 1);
+    }
+    kill(getpid(), SIGTERM);
 }
 
 /* =========================================================================
@@ -343,10 +389,12 @@ int main(int argc, char *argv[])
     uint32_t          tolerance_ns = WAKE_TOLERANCE_NS_DEFAULT;
     const regdomain_t *regdomain;
     int               country_known;
+    const char        *iface = WIFI_IFACE_DEFAULT;
+    int               json = 0;
 
     /* ----- Step 0: Parse command line ----- */
     switch (parse_args(argc, argv, ctrl_path, sizeof(ctrl_path), &country, &period_ms,
-                       &tolerance_ns)) {
+                       &tolerance_ns, &iface, &json)) {
     case 0:  break;
     case 1:  return EXIT_SUCCESS;
     default: return EXIT_FAILURE;
@@ -358,6 +406,11 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Fatal: failed to block signals\n");
         return EXIT_FAILURE;
     }
+    if (json) {
+        /* A closed reader then fails a write (EPIPE) instead of killing a
+           root process mid-cycle, and on_events_closed() stops it cleanly. */
+        signal(SIGPIPE, SIG_IGN);
+    }
 
     /* ----- Step 2: Initialize the logger ----- */
     if (logger_init() != 0) {
@@ -366,6 +419,15 @@ int main(int argc, char *argv[])
     }
 
     LOG_INF("=== Wi-Fi Spectrum Analyzer v%s starting ===", APP_VERSION);
+
+    if (json && logger_events_enable(stdout, on_events_closed) != 0) {
+        if (json == 1) {
+            LOG_ERR("JSON events unavailable: logger writer not running (-J keeps scanning)");
+            exit_code = EXIT_FAILURE;
+            goto cleanup_logger;
+        }
+        LOG_WRN("JSON events unavailable: logger writer not running");
+    }
 
     /* ----- Step 3: QNX-specific privilege setup ----- */
     if (setup_qnx_privileges() != 0) {
@@ -406,8 +468,9 @@ int main(int argc, char *argv[])
     }
     {
         char radio_cc[3];
+        int  radio_known = wifi_scanner_get_country(scanner, radio_cc, sizeof(radio_cc)) == 0;
 
-        if (wifi_scanner_get_country(scanner, radio_cc, sizeof(radio_cc)) != 0) {
+        if (!radio_known) {
             LOG_WRN("wpa_supplicant has no country set -- the radio uses the "
                     "world domain (passive on many 5 GHz channels). Add "
                     "'country=%s' to /boot/wpa_supplicant.conf and reboot.",
@@ -420,6 +483,8 @@ int main(int argc, char *argv[])
             LOG_INF("Regulatory domain: %s (matches wpa_supplicant)",
                     regdomain_code(regdomain));
         }
+        events_start(iface, regdomain_code(regdomain), radio_known ? radio_cc : NULL,
+                     period_ms, tolerance_ns);
     }
 
     /* ----- Step 6: Initialize channel analyzer module ----- */
@@ -486,6 +551,10 @@ int main(int argc, char *argv[])
                 caught_signal,
                 caught_signal == SIGINT ? "SIGINT" : "SIGTERM");
     }
+    atomic_store(&shutting_down, 1);
+    if (atomic_load(&events_failed)) {
+        exit_code = EXIT_FAILURE;
+    }
 
     /* ----- Step 10: Cancel and join threads ----- */
     LOG_INF("Stopping threads...");
@@ -506,6 +575,7 @@ cleanup_shared:
 cleanup_logger:
     LOG_INF("=== Wi-Fi Spectrum Analyzer stopped (exit_code=%d) ===",
             exit_code);
+    events_shutdown(exit_code);
     logger_shutdown();
 
     return exit_code;

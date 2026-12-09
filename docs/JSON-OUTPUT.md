@@ -1,7 +1,8 @@
 # JSON output (`-j`)
 
 With `-j`, the analyzer writes one JSON object per line to stdout, for UIs and scripts. Logs stay on
-stderr, unchanged. Without `-j`, stdout stays empty.
+stderr, unchanged. Without `-j`, stdout stays empty. If the events can't be written, `-j` exits with
+an error, while `-J` keeps scanning with a warning.
 
 ```bash
 sudo ~/bin/wifi-analyzer -j 2>analyzer.log | your-reader
@@ -25,7 +26,8 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
   goes out just before the next event that does get through. A `dropped` line inside a cycle
   means that cycle may be incomplete (the lost event could also be an `overrun`). One at the end of
   the stream reports losses that nothing followed.
-- If the reader goes away, the analyzer shuts down cleanly.
+- If the reader goes away, the analyzer shuts down cleanly at its next write, with exit status 0.
+  Any other write error (a full disk, say) also stops it, with a failure status.
 
 ## Events
 

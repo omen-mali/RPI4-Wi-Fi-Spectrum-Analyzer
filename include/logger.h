@@ -75,14 +75,15 @@ void logger_log(log_level_t level, const char *file, int line,
  * writes to the sink.
  *
  * If a write or flush fails, events turn off and @p on_sink_error, if not
- * NULL, is called once from the writer thread, outside the logger's lock.
+ * NULL, is called once from the writer thread, outside the logger's lock,
+ * with the failure's errno (EPIPE once a pipe's reader has gone).
  * For a pipe, ignore SIGPIPE first, or a closed reader kills the process
  * before the handler runs. The caller keeps ownership of @p sink and must
  * not close it before logger_shutdown().
  *
  * @return 0, or -1 if @p sink is set but the writer thread isn't running.
  */
-int logger_events_enable(FILE *sink, void (*on_sink_error)(void));
+int logger_events_enable(FILE *sink, void (*on_sink_error)(int err));
 
 /** @return 1 while a sink is set and hasn't failed, else 0. */
 int logger_events_enabled(void);

@@ -27,6 +27,7 @@
 
 #include "logger.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -61,7 +62,7 @@ static unsigned long   dropped;          /* log lines */
 static unsigned long   events_dropped;   /* not yet attached to a slot */
 
 static FILE           *events_sink;      /* NULL: events off */
-static void          (*events_on_error)(void);
+static void          (*events_on_error)(int err);
 
 static pthread_t       writer_thread;
 static int             writer_running = 0;   /* 0 => synchronous fallback */
@@ -87,9 +88,9 @@ static const char *level_names[] = {
  * Calls the error handler once, outside the lock. A sink that was replaced
  * or turned off meanwhile is left alone.
  */
-static void sink_failed(FILE *sink)
+static void sink_failed(FILE *sink, int err)
 {
-    void (*handler)(void) = NULL;
+    void (*handler)(int) = NULL;
 
     pthread_mutex_lock(&log_mutex);
     if (events_sink == sink) {
@@ -99,7 +100,7 @@ static void sink_failed(FILE *sink)
     pthread_mutex_unlock(&log_mutex);
 
     if (handler) {
-        handler();
+        handler(err);
     }
 }
 
@@ -107,7 +108,7 @@ static void sink_failed(FILE *sink)
 static int sink_write(FILE *sink, const char *buf, size_t len)
 {
     if (fwrite(buf, 1, len, sink) != len || ferror(sink)) {
-        sink_failed(sink);
+        sink_failed(sink, errno);
         return -1;
     }
     return 0;
@@ -117,7 +118,7 @@ static int sink_write(FILE *sink, const char *buf, size_t len)
 static void sink_flush(FILE *sink)
 {
     if (fflush(sink) != 0 || ferror(sink)) {
-        sink_failed(sink);
+        sink_failed(sink, errno);
     }
 }
 
@@ -451,7 +452,7 @@ void logger_log(log_level_t level, const char *file, int line,
     pthread_mutex_unlock(&log_mutex);
 }
 
-int logger_events_enable(FILE *sink, void (*on_sink_error)(void))
+int logger_events_enable(FILE *sink, void (*on_sink_error)(int err))
 {
     if (!initialized || (sink && !writer_running)) {
         return sink ? -1 : 0;

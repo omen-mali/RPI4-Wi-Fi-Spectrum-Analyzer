@@ -345,7 +345,7 @@ static void test_cycle_publishes_link(void)
     (void)log_capture_end();
     CHECK_EQ_INT(rig.buf.count, 8);
     CHECK_EQ_INT(rig.buf.link.connected, 1);
-    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:06");
+    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:60");
     CHECK_EQ_INT(rig.buf.link.has_signal, 1);
     CHECK_EQ_INT(rig.buf.link.rssi_dbm, -65);
     CHECK_EQ_INT(rig.buf.link.linkspeed_mbps, 72);
@@ -431,7 +431,7 @@ static void test_signal_poll_failure_keeps_link(void)
     rig_stop();
     (void)log_capture_end();
     CHECK_EQ_INT(rig.buf.link.connected, 1);
-    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:06");
+    CHECK_STR(rig.buf.link.bssid, "02:00:00:00:00:60");
     CHECK_EQ_INT(rig.buf.link.has_signal, 0);
 }
 

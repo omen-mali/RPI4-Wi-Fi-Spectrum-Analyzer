@@ -1,9 +1,9 @@
 {"schema":1,"type":"scan","cycle":3,"mono_ms":12345,"scan_ms":5053,"ap_count":5,"truncated":false}
-{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:01","ssid":"a\\tb","freq":2412,"ch":1,"band":"2.4","dbm":-40,"own":false,"same_radio":false}
-{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:02","ssid":"\\xe2\\x9c\\x93","freq":2437,"ch":6,"band":"2.4","dbm":-41,"own":false,"same_radio":false}
-{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:03","ssid":"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL","freq":2462,"ch":11,"band":"2.4","dbm":-42,"own":false,"same_radio":false}
-{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:04","ssid":"net-04","freq":5180,"ch":36,"band":"5","dbm":-43,"own":false,"same_radio":false}
-{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:05","ssid":"net\\\"q","freq":5200,"ch":40,"band":"5","dbm":-44,"own":false,"same_radio":false}
+{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:01","ssid":"a\\tb","freq":2412,"ch":1,"band":"2.4","dbm":-40,"own":false,"same_radio":false,"same_router":false}
+{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:02","ssid":"\\xe2\\x9c\\x93","freq":2437,"ch":6,"band":"2.4","dbm":-41,"own":false,"same_radio":false,"same_router":false}
+{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:03","ssid":"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL","freq":2462,"ch":11,"band":"2.4","dbm":-42,"own":false,"same_radio":false,"same_router":false}
+{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:04","ssid":"net-04","freq":5180,"ch":36,"band":"5","dbm":-43,"own":false,"same_radio":false,"same_router":false}
+{"schema":1,"type":"ap","cycle":3,"bssid":"02:00:00:00:02:05","ssid":"net\\\"q","freq":5200,"ch":40,"band":"5","dbm":-44,"own":false,"same_radio":false,"same_router":false}
 {"schema":1,"type":"link","cycle":3,"connected":false,"wpa_state":"","bssid":null,"ssid":null,"freq":null,"rssi":null,"linkspeed":null}
 {"schema":1,"type":"channel","cycle":3,"ch":1,"freq":2412,"band":"2.4","aps":1,"avg_dbm":-40,"max_dbm":-40,"score":40.7}
 {"schema":1,"type":"channel","cycle":3,"ch":2,"freq":2417,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":70.0}

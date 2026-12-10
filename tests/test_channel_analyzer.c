@@ -21,8 +21,9 @@ static void add_ap(scan_buffer_t *s, uint8_t ch, uint16_t freq, int8_t dbm,
 {
     scan_result_t *e = &s->entries[s->count++];
     memset(e, 0, sizeof(*e));
-    snprintf(e->bssid, sizeof(e->bssid), "02:00:00:00:00:%02x",
-             (unsigned)s->count);
+    /* Each AP in its own block of 16, so none looks like another's radio. */
+    snprintf(e->bssid, sizeof(e->bssid), "02:00:00:00:%02x:%02x",
+             (unsigned)(s->count >> 4), (unsigned)((s->count & 0xf) << 4));
     snprintf(e->ssid, sizeof(e->ssid), "net-%02u", (unsigned)s->count);
     e->channel    = ch;
     e->freq_mhz   = freq;
@@ -169,7 +170,7 @@ static void test_connected_ap_excluded(void)
     analysis_result_t got, want;
 
     build_basic_scan(&with);
-    connect_to(&with, "02:00:00:00:00:06", 2462);   /* alone on ch 11 */
+    connect_to(&with, "02:00:00:00:00:60", 2462);   /* alone on ch 11 */
     memset(&without, 0, sizeof(without));
     for (size_t i = 0; i < with.count; i++) {
         if (i != 5) {                               /* everything but AP 06 */
@@ -201,10 +202,10 @@ static void test_guest_network_excluded(void)
 
     build_basic_scan(&s);
     add_ap(&s, 11, 2462, -66, BAND_2_4_GHZ);
-    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "06:00:00:00:00:06");
+    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "06:00:00:00:00:60");
     add_ap(&s, 11, 2462, -67, BAND_2_4_GHZ);
-    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:00:07");
-    connect_to(&s, "02:00:00:00:00:06", 2462);
+    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:00:61");
+    connect_to(&s, "02:00:00:00:00:60", 2462);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(aps_on(&r, 11), 0);
 
@@ -244,8 +245,8 @@ static void test_same_oui_neighbour_counts(void)
 
     build_basic_scan(&s);
     add_ap(&s, 11, 2462, -70, BAND_2_4_GHZ);
-    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:11:22:06");
-    connect_to(&s, "02:00:00:00:00:06", 2462);
+    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:11:22:60");
+    connect_to(&s, "02:00:00:00:00:60", 2462);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(aps_on(&r, 11), 1);
 }
@@ -265,6 +266,40 @@ static void test_next_address_block_counts(void)
     CHECK_EQ_INT(aps_on(&r, 6), 1);
 }
 
+static void test_router_other_band_excluded(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    build_basic_scan(&s);
+    add_ap(&s, 153, 5765, -62, BAND_5_GHZ);  /* the router's 5 GHz radio */
+    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:00:6c");
+    connect_to(&s, "02:00:00:00:00:60", 2462);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    CHECK_EQ_INT(aps_on(&r, 153), 0);
+
+    add_ap(&s, 153, 5765, -70, BAND_5_GHZ);  /* the next block: a neighbour */
+    snprintf(s.entries[s.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:00:71");
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    CHECK_EQ_INT(aps_on(&r, 153), 1);
+}
+
+static void test_router_other_band_out_of_overlap_penalty(void)
+{
+    scan_buffer_t with, without;
+    analysis_result_t got, want;
+
+    /* The router's ch 6 radio adds no overlap penalty to ch 2-10. */
+    build_basic_scan(&without);
+    connect_to(&without, "02:00:00:00:00:70", 5180);   /* AP 07, on ch 36 */
+    with = without;
+    add_ap(&with, 6, 2437, -45, BAND_2_4_GHZ);
+    snprintf(with.entries[with.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:00:7c");
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &with, &got);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &without, &want);
+    check_same_result(&got, &want);
+}
+
 static void test_disconnected_link_excludes_nothing(void)
 {
     scan_buffer_t plain, s;
@@ -272,7 +307,7 @@ static void test_disconnected_link_excludes_nothing(void)
 
     build_basic_scan(&plain);
     build_basic_scan(&s);
-    connect_to(&s, "02:00:00:00:00:06", 2462);
+    connect_to(&s, "02:00:00:00:00:60", 2462);
     s.link.connected = 0;
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &plain, &want);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &got);
@@ -537,6 +572,8 @@ int main(void)
     RUN(test_lookalike_on_other_channel_counts);
     RUN(test_same_oui_neighbour_counts);
     RUN(test_next_address_block_counts);
+    RUN(test_router_other_band_excluded);
+    RUN(test_router_other_band_out_of_overlap_penalty);
     RUN(test_disconnected_link_excludes_nothing);
     RUN(test_missed_publish_keeps_its_overruns);
     RUN(test_failed_cycle_emits_scan_failed);

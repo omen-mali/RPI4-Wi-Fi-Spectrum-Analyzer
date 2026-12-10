@@ -167,10 +167,7 @@ struct channel_analyzer {
  * @brief Fill one channel_metric_t from the scan results for that channel.
  *
  *   1. Initialize ap_count = 0, signal sum to 0, max_signal to -128.
- *   2. For each AP whose frequency matches this channel's frequency, except
- *      the connected AP's radio (scan_is_same_radio()), increment ap_count,
- *      accumulate signal for averaging, track max.
- *   3. Compute avg_signal_dbm = total_signal / ap_count (if ap_count > 0).
+ *   2. Compute avg_signal_dbm = total_signal / ap_count (if ap_count > 0).
  */
 static void fill_channel_metric(channel_metric_t *metric,
                                 const channel_info_t *info,
@@ -188,7 +185,7 @@ static void fill_channel_metric(channel_metric_t *metric,
 
     for (size_t ap = 0; ap < scan_data->count; ap++) {
         if (scan_data->entries[ap].freq_mhz == info->center_freq_mhz &&
-            !scan_is_same_radio(&scan_data->entries[ap], &scan_data->link)) {
+            !scan_is_same_router(&scan_data->entries[ap], &scan_data->link)) {
             metric->ap_count++;
             signal_sum += scan_data->entries[ap].signal_dbm;
 
@@ -267,7 +264,7 @@ static int is_non_dfs_5ghz(uint8_t channel)
  * spaced 5 MHz apart. So channel N overlaps with channels N-4 to N+4.
  *
  * For each AP detected on an overlapping (but different) channel, except
- * the connected AP's radio:
+ * the connected AP's router:
  *   penalty += weight * (5 - abs(our_channel - ap_channel)) / 5.0
  *
  * This gives maximum penalty for the same channel (handled by ap_count)
@@ -294,7 +291,7 @@ static float compute_overlap_penalty(uint8_t target_channel,
         int ch_diff = abs((int)target_channel - (int)scan_data->entries[i].channel);
 
         if (ch_diff > 0 && ch_diff <= 4 &&
-            !scan_is_same_radio(&scan_data->entries[i], &scan_data->link)) {
+            !scan_is_same_router(&scan_data->entries[i], &scan_data->link)) {
             float proximity = (5.0f - (float)ch_diff) / 5.0f;
             penalty += proximity;
         }

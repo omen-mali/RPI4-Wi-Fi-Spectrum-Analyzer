@@ -132,7 +132,7 @@ void events_start(const char *iface, const char *country,
          json_str(rcs, radio_country), period_ms, wake_tolerance_ns);
 }
 
-/** @return How many entries are on the connected AP's radio (left out of scoring). */
+/** @return How many entries are on the connected AP's router (left out of scoring). */
 static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
 {
     char   bs[JSON_STR_MAX], ss[JSON_STR_MAX];
@@ -140,15 +140,19 @@ static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
 
     for (size_t i = 0; i < scan->count; i++) {
         const scan_result_t *e = &scan->entries[i];
-        int own = scan_is_connected_bssid(e, &scan->link);
-        int same_radio = scan_is_same_radio(e, &scan->link);
+        unsigned f = scan_router_flags(e, &scan->link);
+        int own = (f & SCAN_OWN) != 0;
+        int same_radio = (f & SCAN_SAME_RADIO) != 0;
+        int same_router = (f & SCAN_SAME_ROUTER) != 0;
 
-        excluded += (size_t)same_radio;
+        excluded += (size_t)same_router;
         emit("ap", ",\"cycle\":%llu,\"bssid\":%s,\"ssid\":%s,\"freq\":%u,"
-             "\"ch\":%u,\"band\":\"%s\",\"dbm\":%d,\"own\":%s,\"same_radio\":%s}",
+             "\"ch\":%u,\"band\":\"%s\",\"dbm\":%d,\"own\":%s,\"same_radio\":%s,"
+             "\"same_router\":%s}",
              cycle, json_str(bs, e->bssid), json_str(ss, e->ssid),
              (unsigned)e->freq_mhz, (unsigned)e->channel, band_name(e->band),
-             (int)e->signal_dbm, json_bool(own), json_bool(same_radio));
+             (int)e->signal_dbm, json_bool(own), json_bool(same_radio),
+             json_bool(same_router));
     }
     return excluded;
 }

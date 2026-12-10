@@ -1,5 +1,5 @@
 {"schema":1,"type":"scan","cycle":1099511627776,"mono_ms":9000000000000,"scan_ms":30000,"ap_count":1,"truncated":true}
-{"schema":1,"type":"ap","cycle":1099511627776,"bssid":"02:00:00:00:03:01","ssid":"net-01","freq":2437,"ch":6,"band":"2.4","dbm":-48,"own":false,"same_radio":false}
+{"schema":1,"type":"ap","cycle":1099511627776,"bssid":"02:00:00:00:04:01","ssid":"net-01","freq":2437,"ch":6,"band":"2.4","dbm":-48,"own":false,"same_radio":false,"same_router":false}
 {"schema":1,"type":"link","cycle":1099511627776,"connected":true,"wpa_state":"COMPLETED","bssid":"02:00:00:00:03:02","ssid":"net-02","freq":null,"rssi":null,"linkspeed":null}
 {"schema":1,"type":"channel","cycle":1099511627776,"ch":6,"freq":2437,"band":"2.4","aps":1,"avg_dbm":-48,"max_dbm":-48,"score":-12.3}
 {"schema":1,"type":"analysis","cycle":1099511627776,"best_24_ch":6,"best_24_score":-12.3,"best_5_ch":null,"best_5_score":null,"excluded_bssid":"02:00:00:00:03:02","excluded_aps":0}

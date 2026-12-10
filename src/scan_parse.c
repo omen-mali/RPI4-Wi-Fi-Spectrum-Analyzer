@@ -312,15 +312,14 @@ static int parse_mac(const char *s, unsigned char out[6])
     return 1;
 }
 
-int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link)
+/* Octets 2-5 equal, and the last octet in the same block of 16. Separate
+   APs from one vendor usually sit in different blocks. */
+static int same_block(const unsigned char a[6], const unsigned char b[6])
 {
-    unsigned char a[6], b[6];
-
-    return link->connected && parse_mac(e->bssid, a) && parse_mac(link->bssid, b) &&
-           memcmp(a, b, sizeof(a)) == 0;
+    return memcmp(a + 1, b + 1, 4) == 0 && (a[5] & 0xF0) == (b[5] & 0xF0);
 }
 
-int scan_is_same_radio(const scan_result_t *e, const link_info_t *link)
+unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link)
 {
     unsigned char a[6], b[6];
 
@@ -328,10 +327,29 @@ int scan_is_same_radio(const scan_result_t *e, const link_info_t *link)
         return 0;
     }
     if (memcmp(a, b, sizeof(a)) == 0) {
-        return 1;
+        return SCAN_OWN | SCAN_SAME_RADIO | SCAN_SAME_ROUTER;
     }
-    /* Octets 2-5 equal, and the last octet in the same block of 16. Separate
-       APs from one vendor usually sit in different blocks. */
-    return link->freq_mhz != 0 && e->freq_mhz == link->freq_mhz &&
-           memcmp(a + 1, b + 1, 4) == 0 && (a[5] & 0xF0) == (b[5] & 0xF0);
+    if (!same_block(a, b) || link->freq_mhz == 0) {
+        return 0;
+    }
+    if (e->freq_mhz == link->freq_mhz) {
+        return SCAN_SAME_RADIO | SCAN_SAME_ROUTER;
+    }
+    return scan_freq_to_band(e->freq_mhz) != scan_freq_to_band(link->freq_mhz)
+               ? SCAN_SAME_ROUTER : 0;
+}
+
+int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link)
+{
+    return (scan_router_flags(e, link) & SCAN_OWN) != 0;
+}
+
+int scan_is_same_radio(const scan_result_t *e, const link_info_t *link)
+{
+    return (scan_router_flags(e, link) & SCAN_SAME_RADIO) != 0;
+}
+
+int scan_is_same_router(const scan_result_t *e, const link_info_t *link)
+{
+    return (scan_router_flags(e, link) & SCAN_SAME_ROUTER) != 0;
 }

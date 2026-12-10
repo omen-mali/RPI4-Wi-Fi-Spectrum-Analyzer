@@ -14,12 +14,11 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
   keeps scanning if JSON output can't be enabled.
 
 ### Changed
-- **Breaking:** The AP the Pi is connected to, and networks that look like they share its radio
-  (such as a guest network: same frequency, BSSID differing only in the first octet or within
-  the last octet's block of 16), no longer count as interference, on their own channel or in the
-  2.4 GHz overlap penalty. The recommended channel, and each channel's AP count and score in the
-  log, now rate channels for that AP given its neighbours, so the same scan can recommend a
-  different channel. No setup changes are needed.
+- **Breaking:** The AP the Pi is connected to, and networks that appear to share its router
+  (a guest network on its radio, the router's radio on the other band), no longer count as
+  interference, on their channel or in the 2.4 GHz overlap penalty. Each band's recommended
+  channel, and the AP counts and scores in the log, now rate channels for the router's radio in
+  that band, so the same scan can recommend a different channel. No setup changes are needed.
 
 ### Fixed
 - The analyzer stops on SIGINT and SIGTERM even when started with them ignored, as a shell script's

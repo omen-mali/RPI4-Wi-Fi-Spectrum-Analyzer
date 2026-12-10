@@ -50,19 +50,31 @@ void scan_parse_status(char *reply, link_info_t *out);
  */
 void scan_parse_signal_poll(char *reply, link_info_t *out);
 
-/** Whether @p e is the AP @p link is associated with (same BSSID, any case). */
-int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link);
+/** How a scan entry relates to the connected AP (scan_router_flags()). */
+enum {
+    SCAN_OWN         = 1u << 0, /**< the connected BSSID itself (any case) */
+    SCAN_SAME_RADIO  = 1u << 1, /**< SCAN_OWN, or a sibling on its radio */
+    SCAN_SAME_ROUTER = 1u << 2, /**< SCAN_SAME_RADIO, or the other band's radio */
+};
 
 /**
- * @brief Whether @p e is the connected AP or another network on its radio,
- *        such as a guest network.
+ * @brief Classify @p e against the connected AP in @p link.
  *
- * A sibling is on the same frequency, with a BSSID that may differ in its
- * first octet and within the last octet's block of 16 (…:50-…:5f), which is
- * how routers number extra networks on one radio. A heuristic: a separate
- * same-vendor AP in the same block would match too. Malformed BSSIDs never
- * match.
+ * A sibling has a BSSID that may differ in its first octet and within the
+ * last octet's block of 16 (…:50-…:5f), which is how routers number extra
+ * networks. On the link's frequency it is on the same radio (a guest
+ * network), on the other band it is the router's other radio. A heuristic:
+ * a same-vendor AP in the same block matches too, and a same-block BSSID on
+ * another channel of the same band does not match, so a tri-band router's
+ * second 5 GHz radio counts as a neighbour. Siblings need the link's
+ * frequency. Malformed BSSIDs never match.
+ *
+ * @return SCAN_* bits, 0 when not connected.
  */
+unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link);
+
+int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link);
 int scan_is_same_radio(const scan_result_t *e, const link_info_t *link);
+int scan_is_same_router(const scan_result_t *e, const link_info_t *link);
 
 #endif /* WIFI_SPECTRUM_SCAN_PARSE_H */

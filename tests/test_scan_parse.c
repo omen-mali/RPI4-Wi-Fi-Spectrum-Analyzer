@@ -43,7 +43,7 @@ static void test_parse_basic(void)
 {
     size_t n = parse_fixture("basic.txt", MAX_SCAN_RESULTS);
     CHECK_EQ_INT(n, 8);
-    CHECK_STR(results[0].bssid, "02:00:00:00:00:01");
+    CHECK_STR(results[0].bssid, "02:00:00:00:00:10");
     CHECK_STR(results[0].ssid, "net-01");
     CHECK_EQ_INT(results[0].freq_mhz, 2412);
     CHECK_EQ_INT(results[0].channel, 1);
@@ -125,7 +125,7 @@ static void test_parse_escaped_and_long_ssid(void)
 static void test_parse_max_results(void)
 {
     CHECK_EQ_INT(parse_fixture("basic.txt", 3), 3);
-    CHECK_STR(results[2].bssid, "02:00:00:00:00:03");
+    CHECK_STR(results[2].bssid, "02:00:00:00:00:30");
 }
 
 static void parse_status_fixture(const char *name, link_info_t *link)
@@ -162,7 +162,7 @@ static void test_status_completed(void)
     link_info_t link;
     parse_status_fixture("status-completed.txt", &link);
     CHECK_EQ_INT(link.connected, 1);
-    CHECK_STR(link.bssid, "02:00:00:00:00:06");
+    CHECK_STR(link.bssid, "02:00:00:00:00:60");
     CHECK_STR(link.ssid, "net-06");
     CHECK_EQ_INT(link.freq_mhz, 2462);
     CHECK_STR(link.wpa_state, "COMPLETED");
@@ -266,7 +266,7 @@ static void test_signal_poll(void)
     CHECK_EQ_INT(link.rssi_dbm, -65);
     CHECK_EQ_INT(link.linkspeed_mbps, 72);
     CHECK_EQ_INT(link.connected, 1);
-    CHECK_STR(link.bssid, "02:00:00:00:00:06");
+    CHECK_STR(link.bssid, "02:00:00:00:00:60");
     CHECK_STR(link.ssid, "net-06");
     CHECK_STR(link.wpa_state, "COMPLETED");
     CHECK_EQ_INT(link.freq_mhz, 5180);
@@ -352,6 +352,49 @@ static void test_same_radio(void)
     CHECK_EQ_INT(scan_is_same_radio(&e, &link), 0);
 }
 
+static void test_same_router(void)
+{
+    static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
+        { "02:00:00:00:00:60", 2462, 1 },   /* the connected AP */
+        { "06:00:00:00:00:60", 2462, 1 },   /* a guest on its radio */
+        { "02:00:00:00:00:6c", 5765, 1 },   /* the router's 5 GHz radio, same block */
+        { "06:00:00:00:00:6c", 5180, 1 },   /* first and last octets differ, other band */
+        { "02:00:00:00:00:70", 5765, 0 },   /* the next block: another device */
+        { "02:00:00:00:00:61", 2437, 0 },   /* same band, another channel: another device */
+        { "02:00:00:11:22:60", 5765, 0 },   /* middle octets differ */
+        { "02:00:00:00:00", 5765, 0 },      /* malformed */
+    };
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    link.connected = 1;
+    link.freq_mhz  = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:60");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&e, 0, sizeof(e));
+        snprintf(e.bssid, sizeof(e.bssid), "%s", cases[i].bssid);
+        e.freq_mhz = cases[i].freq;
+        TEST_RECORD_(scan_is_same_router(&e, &link) == cases[i].want,
+                     "case %zu: %s @ %u", i, cases[i].bssid, (unsigned)cases[i].freq);
+    }
+
+    /* STATUS and the scan disagree on the channel (it just moved): the
+       connected BSSID is still the router, a same-band sibling is not. */
+    link.freq_mhz = 5180;
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:60");
+    e.freq_mhz = 5765;
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:6c");
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+
+    link.freq_mhz = 0;                 /* no frequency: no band to compare */
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+    link.freq_mhz = 2462;
+    link.connected = 0;
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+}
+
 static void test_connected_bssid(void)
 {
     link_info_t link;
@@ -392,5 +435,6 @@ int main(void)
     RUN(test_signal_poll_bad_numbers);
     RUN(test_same_radio);
     RUN(test_connected_bssid);
+    RUN(test_same_router);
     return test_finish();
 }

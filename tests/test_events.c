@@ -224,7 +224,7 @@ static void test_own_is_case_insensitive(void)
 
     memset(&scan, 0, sizeof(scan));
     add_ap(&scan, "02:00:00:00:00:0a", 2462, -65);
-    add_ap(&scan, "02:00:00:00:00:0b", 2412, -70);
+    add_ap(&scan, "02:00:00:00:00:1b", 2412, -70);
     scan.link.connected = 1;
     snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:0A");
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
@@ -232,7 +232,7 @@ static void test_own_is_case_insensitive(void)
     const char *out = run_cycle(&scan, &result);
     CHECK(strstr(out, "\"bssid\":\"02:00:00:00:00:0a\",\"ssid\":\"net-01\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-65,\"own\":true,"
-                      "\"same_radio\":true}") != NULL);
+                      "\"same_radio\":true,\"same_router\":true}") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":1}") != NULL);
 }
 
@@ -247,7 +247,7 @@ static void test_edge_cycle_matches_golden(void)
 
     memset(&scan, 0, sizeof(scan));
     memset(&result, 0, sizeof(result));
-    add_ap(&scan, "02:00:00:00:03:01", 2437, -48);
+    add_ap(&scan, "02:00:00:00:04:01", 2437, -48);
     scan.cycle        = 1099511627776ULL;    /* 2^40 */
     scan.timestamp_ns = 9000000000000000000ULL;
     scan.scan_ms      = 30000;
@@ -290,10 +290,31 @@ static void test_guest_is_same_radio_not_own(void)
     const char *out = run_cycle(&scan, &result);
     CHECK(strstr(out, "\"bssid\":\"06:00:00:00:00:06\",\"ssid\":\"net-02\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-66,\"own\":false,"
-                      "\"same_radio\":true}") != NULL);
-    CHECK(strstr(out, "\"dbm\":-70,\"own\":false,\"same_radio\":false}") != NULL);
+                      "\"same_radio\":true,\"same_router\":true}") != NULL);
+    CHECK(strstr(out, "\"dbm\":-70,\"own\":false,\"same_radio\":false,"
+                      "\"same_router\":false}") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":2}") != NULL);
     CHECK(strstr(out, "\"ch\":11,\"freq\":2462,\"band\":\"2.4\",\"aps\":1,") != NULL);
+}
+
+static void test_router_other_band_is_same_router(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:60", 2462, -42);
+    add_ap(&scan, "02:00:00:00:00:6c", 5765, -62);   /* the router's 5 GHz radio */
+    scan.link.connected = 1;
+    scan.link.freq_mhz  = 2462;
+    snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:60");
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, &result);
+    CHECK(strstr(out, "\"dbm\":-42,\"own\":true,\"same_radio\":true,\"same_router\":true}") != NULL);
+    CHECK(strstr(out, "\"dbm\":-62,\"own\":false,\"same_radio\":false,\"same_router\":true}") != NULL);
+    CHECK(strstr(out, "\"excluded_aps\":2}") != NULL);
+    CHECK(strstr(out, "\"ch\":153,\"freq\":5765,\"band\":\"5\",\"aps\":0,") != NULL);
 }
 
 static void test_cycle_starts_with_its_overrun(void)
@@ -375,6 +396,7 @@ int main(void)
     RUN(test_own_is_case_insensitive);
     RUN(test_edge_cycle_matches_golden);
     RUN(test_guest_is_same_radio_not_own);
+    RUN(test_router_other_band_is_same_router);
     RUN(test_cycle_starts_with_its_overrun);
     RUN(test_scan_failed_line);
     RUN(test_disabled_is_silent);

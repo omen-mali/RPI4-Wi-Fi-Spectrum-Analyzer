@@ -1,11 +1,6 @@
 /**
  * @file thread_manager.h
- * @brief RTOS thread lifecycle management API.
- *
- * Abstracts POSIX thread creation with QNX real-time scheduling attributes.
- * Provides a clean interface for creating, monitoring, and shutting down
- * the scanner and analyzer threads with proper priority and scheduling
- * policy configuration.
+ * @brief Creates and stops threads with explicit real-time scheduling.
  *
  * QNX Scheduling Overview:
  *
@@ -39,61 +34,36 @@
 
 #include <pthread.h>
 
-/**
- * @brief Thread configuration parameters.
- */
 typedef struct {
-    const char *name;              /**< Descriptive name for logging */
-    void *(*entry_func)(void *);   /**< Thread entry point function */
-    void *entry_arg;               /**< Argument passed to entry_func */
-    int   sched_policy;            /**< SCHED_FIFO, SCHED_RR, etc. */
-    int   priority;                /**< QNX thread priority (1-255) */
-    size_t stack_size;             /**< Stack size in bytes (0 = default) */
+    const char *name;              /**< For the log. Must outlive the thread */
+    void *(*entry_func)(void *);
+    void *entry_arg;
+    int   sched_policy;            /**< SCHED_FIFO or SCHED_RR */
+    int   priority;                /**< 1-255 on QNX */
+    size_t stack_size;             /**< Bytes, 0 for the default */
 } thread_config_t;
 
-/**
- * @brief Managed thread handle.
- */
 typedef struct {
-    pthread_t  tid;       /**< POSIX thread ID */
-    const char *name;     /**< Thread name for logging */
-    int        created;   /**< 1 if thread was successfully created */
+    pthread_t  tid;
+    const char *name;
+    int        created;   /**< 1 from a successful create until the join */
 } managed_thread_t;
 
-/**
- * @brief Create and start a real-time thread with the given configuration.
- *
- * Sets up pthread attributes (scheduling policy, priority, stack size,
- * explicit scheduling inheritance) and calls pthread_create().
- *
- * @param thread  Output: managed thread handle.
- * @param config  Thread configuration parameters.
- * @return 0 on success, -1 on failure (details logged).
- */
+/** @return 0 on success, -1 on failure (logged). */
 int thread_manager_create(managed_thread_t *thread,
                           const thread_config_t *config);
 
-/**
- * @brief Join (wait for) a managed thread to finish.
- *
- * Blocks until the thread exits. Used during orderly shutdown.
- *
- * @param thread  The managed thread to join.
- * @return 0 on success, -1 on failure.
- */
+/** Wait for the thread to exit. @return 0 on success, -1 on failure. */
 int thread_manager_join(managed_thread_t *thread);
 
 /**
  * @brief Cancel a managed thread and then join it.
  *
- * Sends a cancellation request to the thread and waits for it to
- * terminate. The thread must reach a POSIX cancellation point
- * (e.g., clock_nanosleep, pthread_cond_wait) to be cancelled.
+ * The join waits until the thread reaches a cancellation point, such as
+ * clock_nanosleep() or pthread_cond_wait().
  *
- * Best practice: Design threads so they periodically reach cancellation
- * points or check a 'running' flag. Avoid disabling cancellation.
+ * The join hangs if a thread's loop never reaches one.
  *
- * @param thread  The managed thread to cancel and join.
  * @return 0 on success, -1 on failure.
  */
 int thread_manager_cancel_and_join(managed_thread_t *thread);

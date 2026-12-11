@@ -3,7 +3,7 @@
  * @brief Parse wpa_supplicant's SCAN_RESULTS, STATUS and SIGNAL_POLL replies,
  *        map frequency to channel, and match APs to the connected router.
  *
- * Pure text processing (it only logs warnings), used by wifi_scanner.c.
+ * No I/O except log warnings.
  */
 
 #ifndef WIFI_SPECTRUM_SCAN_PARSE_H
@@ -15,16 +15,12 @@
 #include <stdint.h>
 
 /**
- * @brief Parse a SCAN_RESULTS reply (header line + tab-separated rows).
+ * @brief Parse a SCAN_RESULTS reply, at most @p max_results rows.
  *
- * Tokenizes @p response in place (it is modified). Rows missing the bssid,
- * frequency or signal field, or with an unparseable frequency or signal,
- * are skipped. A missing SSID gives an empty string.
+ * Modifies @p response, so nothing is allocated. Rows without a bssid or a
+ * valid frequency and signal are skipped. A missing SSID gives an empty string.
  *
- * @param response     Mutable, NUL-terminated SCAN_RESULTS text.
- * @param results      Output array.
- * @param max_results  Capacity of @p results.
- * @return Number of entries written.
+ * @return Number of entries written to @p results.
  */
 size_t scan_parse_results(char *response, scan_result_t *results,
                           size_t max_results);

@@ -1,9 +1,9 @@
 /**
  * @file regdomain.c
- * @brief Static regulatory-domain channel tables (see regdomain.h).
+ * @brief Regulatory-domain channel tables.
  *
- * Ranges are inclusive channel-number ranges for 20 MHz operation, derived
- * from wireless-regdb frequency rules:
+ * The ranges come from the Linux wireless-regdb. A 20 MHz channel is allowed if
+ * its center frequency +/- 10 MHz fits inside a permitted range:
  *
  *   CA (ISED RSS-247)            US (FCC Part 15)          00 (world)
  *   2402-2472  -> ch 1-11        2402-2472 -> ch 1-11      2402-2472 -> ch 1-11
@@ -14,8 +14,8 @@
  *   5735-5835  -> 149-165
  *
  * Canada excludes 5600-5650 MHz (channels 120-128, weather radar).
- * The world domain allows 12-13 and 5 GHz only with passive scanning
- * (NO-IR). Here, it's treated as "never recommend 12-14".
+ * The world domain allows channels 12-13 and all of 5 GHz only with passive
+ * scanning (NO-IR). Here that rules out 12-13 but not 5 GHz.
  */
 
 #include "regdomain.h"
@@ -25,8 +25,8 @@
 
 typedef struct {
     wifi_band_t band;
-    uint8_t     first;   /**< First permitted channel (inclusive) */
-    uint8_t     last;    /**< Last permitted channel (inclusive) */
+    uint8_t     first;   /**< inclusive */
+    uint8_t     last;    /**< inclusive */
 } chan_range_t;
 
 struct regdomain {

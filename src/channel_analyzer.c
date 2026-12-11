@@ -1,50 +1,9 @@
 /**
  * @file channel_analyzer.c
- * @brief Channel analysis implementation -- determines optimal Wi-Fi channels.
+ * @brief Channel scoring. Higher is better, see score_channels().
  *
- * =========================================================================
- * IMPLEMENTATION LAYOUT
- * =========================================================================
- *
- *   1. channel_analyzer_init()        -- Allocate context, set up channel table
- *   2. build_channel_table()          -- Populate known channels for both bands
- *   3. compute_channel_metrics()      -- Aggregate scan data per channel
- *   4. score_channels()               -- Apply scoring algorithm
- *   5. find_best_channels()           -- Pick the winner per band
- *   6. channel_analyzer_run()         -- Consumer thread loop
- *   7. channel_analyzer_get_results() -- Thread-safe result retrieval
- *   8. channel_analyzer_shutdown()    -- Cleanup
- *
- * =========================================================================
- * SCORING ALGORITHM DESIGN NOTES
- * =========================================================================
- *
- * The goal is to identify the channel with the least interference and most
- * available bandwidth. Factors considered:
- *
- * 1. AP Count:
- *    Fewer APs on a channel means less contention. Weigh heavily.
- *
- * 2. Signal Strength of Neighbors:
- *    Strong neighboring APs cause more interference than weak, distant ones.
- *    The signal strength of the neighbors is used as a penalty to the score.
- *
- * 3. Overlapping Channel Interference (2.4 GHz only):
- *    In the 2.4 GHz band, each 20 MHz channel occupies ~22 MHz, so
- *    adjacent channels overlap. For example, an AP on channel 3 interferes
- *    with channels 1-5. Only channels 1, 6, and 11 are non-overlapping.
- *
- * 4. DFS Channels (5 GHz):
- *    Channels 52-144 are DFS (Dynamic Frequency Selection) channels that
- *    may be unavailable if radar is detected. A slight bonus is given to
- *    channels outside of the DFS range.
- *
- * 5. Channel Width:
- *    This starter focuses on 20 MHz channels. For 40/80/160 MHz analysis,
- *    you would need to check bonded channel pairs and their combined
- *    interference -- this is a natural extension, but not yet implemented.
- *
- * =========================================================================
+ * Only 20 MHz channels are scored. Wider ones would need the combined
+ * interference of their bonded channels.
  */
 
 #include "channel_analyzer.h"
@@ -58,35 +17,19 @@
 #include <pthread.h>
 
 /* =========================================================================
- * Scoring Weights (tune these based on empirical testing)
+ * Scoring Weights
  * ========================================================================= */
 
-/** Weight for AP count factor (fewer APs = higher score). */
-#define W_AP_COUNT         50.0f
-
-/** Weight for signal strength factor (weaker neighbors = higher score). */
-#define W_SIGNAL_STRENGTH  30.0f
-
-/**
- * Weight for overlapping channel interference penalty (2.4 GHz only).
- * Applied per overlapping AP, scaled by proximity in channel space.
- */
-#define W_OVERLAP_PENALTY  10.0f
-
-/** Bonus for being a non-overlapping 2.4 GHz channel (1, 6, 11). */
-#define W_NON_OVERLAP_BONUS 15.0f
-
-/** Bonus for being a non-DFS 5 GHz channel (outside of 52-144). */
-#define W_NON_DFS_BONUS 5.0f
+#define W_AP_COUNT         50.0f    /* fewer APs on the channel */
+#define W_SIGNAL_STRENGTH  30.0f    /* weaker APs on the channel */
+#define W_OVERLAP_PENALTY  10.0f    /* 2.4 GHz: per AP on an overlapping channel */
+#define W_NON_OVERLAP_BONUS 15.0f   /* 2.4 GHz: channels 1, 6 and 11 */
+#define W_NON_DFS_BONUS 5.0f        /* 5 GHz: radar can't force the AP off it */
 
 /* =========================================================================
  * Known Channel Tables
  * ========================================================================= */
 
-/**
- * 2.4 GHz channels (worldwide common set, channels 1-13).
- * Channel 14 is Japan-only; include it but it may be filtered by regulation.
- */
 static const channel_info_t channels_2_4ghz[] = {
     {  1, 2412, BAND_2_4_GHZ },
     {  2, 2417, BAND_2_4_GHZ },
@@ -104,12 +47,6 @@ static const channel_info_t channels_2_4ghz[] = {
     { 14, 2484, BAND_2_4_GHZ },
 };
 
-/**
- * 5 GHz channels (common UNII-1, UNII-2, UNII-2e, UNII-3).
- *
- * Note: Channels 52-144 are DFS channels. Whether they are usable depends
- * on the regulatory domain and whether radar has been detected.
- */
 static const channel_info_t channels_5ghz[] = {
     {  36, 5180, BAND_5_GHZ },  /* UNII-1 */
     {  40, 5200, BAND_5_GHZ },
@@ -141,34 +78,21 @@ static const channel_info_t channels_5ghz[] = {
 #define NUM_CHANNELS_2_4GHZ  (sizeof(channels_2_4ghz) / sizeof(channels_2_4ghz[0]))
 #define NUM_CHANNELS_5GHZ    (sizeof(channels_5ghz)   / sizeof(channels_5ghz[0]))
 
-/* =========================================================================
- * Analyzer Context
- * ========================================================================= */
-
 struct channel_analyzer {
-    const regdomain_t *regdomain;     /**< Country: which channels are legal */
+    const regdomain_t *regdomain;
 
-    scan_buffer_t   *shared_buffer;   /**< Pointer to shared scan data */
-    pthread_mutex_t *buffer_mutex;    /**< Mutex for shared_buffer */
-    pthread_cond_t  *buffer_cond;     /**< Condition var for new-data signal */
+    scan_buffer_t   *shared_buffer;   /**< Guarded by buffer_mutex */
+    pthread_mutex_t *buffer_mutex;
+    pthread_cond_t  *buffer_cond;
 
-    analysis_result_t latest_result;  /**< Most recent analysis output */
-    pthread_mutex_t   result_mutex;   /**< Protects latest_result */
-    int               has_result;     /**< True once first analysis completes */
+    analysis_result_t latest_result;  /**< Guarded by result_mutex, as is has_result */
+    pthread_mutex_t   result_mutex;
+    int               has_result;
 
-    volatile int      running;        /**< Loop control flag */
+    volatile int      running;
 };
 
-/* =========================================================================
- * Internal: Compute Per-Channel Metrics
- * ========================================================================= */
-
-/**
- * @brief Fill one channel_metric_t from the scan results for that channel.
- *
- *   1. Initialize ap_count = 0, signal sum to 0, max_signal to -128.
- *   2. Compute avg_signal_dbm = total_signal / ap_count (if ap_count > 0).
- */
+/** With no APs on the channel, avg_signal_dbm is 0 and max_signal_dbm -128. */
 static void fill_channel_metric(channel_metric_t *metric,
                                 const channel_info_t *info,
                                 const scan_buffer_t *scan_data)
@@ -203,15 +127,9 @@ static void fill_channel_metric(channel_metric_t *metric,
 /**
  * @brief Aggregate scan results into per-channel metrics.
  *
- * Only channels permitted by the regulatory domain are included, so they
- * are the only candidates find_best_channels() can recommend. APs seen on
- * non-permitted channels (e.g. a US AP on ch 12) still count toward the
- * 2.4 GHz overlap penalty, which reads the raw scan data.
- *
- * @param regdomain     Regulatory domain filter.
- * @param scan_data     The scan results to analyze.
- * @param metrics       Output array of channel_metric_t (MAX_CHANNELS_TOTAL).
- * @param channel_count Output: number of channels populated.
+ * Only channels the regulatory domain permits are included, so only they can
+ * be recommended. APs on other channels still count toward the 2.4 GHz overlap
+ * penalty, which reads the raw scan.
  */
 static void compute_channel_metrics(const regdomain_t *regdomain,
                                     const scan_buffer_t *scan_data,
@@ -237,42 +155,22 @@ static void compute_channel_metrics(const regdomain_t *regdomain,
     *channel_count = idx;
 }
 
-/* =========================================================================
- * Internal: Score Channels
- * ========================================================================= */
-
-/**
- * @brief Check if a 2.4 GHz channel is in the non-overlapping set (1, 6, 11).
- */
 static int is_non_overlapping_24ghz(uint8_t channel)
 {
     return (channel == 1 || channel == 6 || channel == 11);
 }
 
-/**
- * @brief Check if a 5 GHz channel is in the non-DFS set (outside of 52-144).
- */
 static int is_non_dfs_5ghz(uint8_t channel)
 {
     return (channel < 52 || channel > 144);
 }
 
 /**
- * @brief Compute the overlap penalty for a 2.4 GHz channel.
+ * @brief Overlap penalty for a 2.4 GHz channel, before W_OVERLAP_PENALTY.
  *
- * In the 2.4 GHz band, each channel occupies ~22 MHz and channels are
- * spaced 5 MHz apart. So channel N overlaps with channels N-4 to N+4.
- *
- * For each AP detected on an overlapping (but different) channel, except
- * the connected AP's router:
- *   penalty += weight * (5 - abs(our_channel - ap_channel)) / 5.0
- *
- * This gives maximum penalty for the same channel (handled by ap_count)
- * and decreasing penalty for channels further away.
- *
- * @param target_channel  The channel being scored.
- * @param scan_data       All scan results.
- * @return A non-negative overlap penalty value.
+ * Channels are 5 MHz apart but about 22 MHz wide, so channel N overlaps N-4 to
+ * N+4. Each AP there, except the connected AP's router, adds
+ * (5 - distance) / 5. APs on channel N itself count in ap_count instead.
  */
 static float compute_overlap_penalty(uint8_t target_channel,
                                      const scan_buffer_t *scan_data)
@@ -301,26 +199,11 @@ static float compute_overlap_penalty(uint8_t target_channel,
 }
 
 /**
- * @brief Apply the scoring algorithm to all channel metrics.
+ * @brief Set each channel's score.
  *
- * For each channel, compute:
- *   score = W_AP_COUNT * (1.0 / (1.0 + ap_count))
- *         + W_SIGNAL_STRENGTH * (1.0 / (1.0 + abs(avg_signal_dbm)))
- *         - overlap_penalty         (2.4 GHz only)
- *         + non_overlap_bonus       (2.4 GHz channels 1, 6, 11 only)
- *
- * Higher score = better channel.
- *
- * For 5 GHz channels:
- *   score = W_AP_COUNT * (1.0 / (1.0 + ap_count))
- *         + W_SIGNAL_STRENGTH * (1.0 / (1.0 + abs(avg_signal_dbm)))
-           + non_dfs_bonus          (5 GHz channels outside of 52-144 only)
- *
- * (No overlap penalty because 5 GHz 20 MHz channels don't overlap.)
- *
- * @param metrics        Array of channel metrics (modified in place).
- * @param channel_count  Number of channels in the array.
- * @param scan_data      Raw scan data (needed for overlap calculation).
+ *   W_AP_COUNT / (1 + ap_count) + W_SIGNAL_STRENGTH / (1 + |avg_signal_dbm|)
+ *     2.4 GHz: - W_OVERLAP_PENALTY * overlap, + W_NON_OVERLAP_BONUS on 1, 6, 11
+ *     5 GHz:   + W_NON_DFS_BONUS outside 52-144
  */
 static void score_channels(channel_metric_t *metrics, size_t channel_count,
                            const scan_buffer_t *scan_data)
@@ -348,15 +231,6 @@ static void score_channels(channel_metric_t *metrics, size_t channel_count,
     }
 }
 
-/* =========================================================================
- * Internal: Find Best Channels
- * ========================================================================= */
-
-/**
- * @brief Find the highest-scoring channel for each band.
- *
- * @param result  The analysis_result_t to populate with best-channel info.
- */
 static void find_best_channels(analysis_result_t *result)
 {
     result->best_score_2_4ghz = -1e9f;
@@ -418,7 +292,6 @@ channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
     analyzer->running       = 1;
     analyzer->has_result    = 0;
 
-    /* Initialize the result mutex with priority inheritance. */
     rc = pthread_mutexattr_init(&attr);
     if (rc != 0) {
         LOG_ERR("mutexattr_init failed for result_mutex");
@@ -447,19 +320,15 @@ static void unlock_mutex(void *mutex)
 void *channel_analyzer_run(void *arg)
 {
     channel_analyzer_t *analyzer = (channel_analyzer_t *)arg;
-    uint64_t last_seen_ts = 0;   /* timestamp_ns of the last scan analyzed */
+    uint64_t last_seen_ts = 0;
     uint64_t reported_overruns = 0;
 
     LOG_INF("Analyzer thread started");
 
     while (analyzer->running) {
 
-        /*
-         * Wait for a NEW scan. The scanner stamps every publish with a
-         * CLOCK_MONOTONIC timestamp (never 0), so "timestamp unchanged"
-         * means "nothing new". A scan that finds 0 APs is still a new
-         * result and gets analyzed.
-         */
+        /* The scanner stamps every publish, so an unchanged timestamp means
+           nothing new. A scan that finds no APs is still new. */
         scan_buffer_t local_copy;
 
         pthread_mutex_lock(analyzer->buffer_mutex);
@@ -472,7 +341,6 @@ void *channel_analyzer_run(void *arg)
             pthread_cond_wait(analyzer->buffer_cond, analyzer->buffer_mutex);
         }
 
-        // Copy scan data locally (minimize lock hold time)
         memcpy(&local_copy, analyzer->shared_buffer, sizeof(scan_buffer_t));
         last_seen_ts = local_copy.timestamp_ns;
         pthread_cleanup_pop(1);
@@ -490,7 +358,6 @@ void *channel_analyzer_run(void *arg)
         analysis_result_t result;
         channel_analyzer_analyze(analyzer->regdomain, &local_copy, &result);
 
-        // Store results and log
         pthread_mutex_lock(&analyzer->result_mutex);
         memcpy(&analyzer->latest_result, &result, sizeof(result));
         analyzer->has_result = 1;
@@ -503,7 +370,6 @@ void *channel_analyzer_run(void *arg)
 
         events_cycle(&local_copy, skipped, &result);
 
-        // Print full channel table for debugging
         for (size_t i = 0; i < result.channel_count; i++) {
             LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, score=%.1f",
                     result.channels[i].channel_number,

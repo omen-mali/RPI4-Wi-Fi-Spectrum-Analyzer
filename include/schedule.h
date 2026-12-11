@@ -23,10 +23,8 @@ int64_t ts_diff_ns(const struct timespec *a, const struct timespec *b);
 /**
  * @brief Move a fixed-rate deadline to the next slot that's still ahead.
  *
- * Adds one period to *next (the next slot on the grid, measured from the
- * previous deadline, not from now). While that deadline isn't in the future
- * (now >= *next), adds whole periods, so the schedule stays phase-aligned
- * instead of firing back-to-back to catch up.
+ * Adds whole periods to *next until it's in the future, so an overrun skips
+ * slots and the schedule stays in phase instead of bursting to catch up.
  *
  * @param next       In: the deadline just served. Out: the next one after now.
  * @param now        The current CLOCK_MONOTONIC time.

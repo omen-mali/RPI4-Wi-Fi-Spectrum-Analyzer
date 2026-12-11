@@ -71,7 +71,6 @@ static const char *json_str(char *buf, const char *s)
     return buf;
 }
 
-/** @p v as a JSON integer, or null when not @p valid. */
 static const char *json_int(char *buf, size_t size, int valid, long v)
 {
     if (!valid) {

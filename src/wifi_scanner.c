@@ -35,11 +35,15 @@
  *     - Returns 0 on success, -1 on error, -2 on timeout.
  *
  *   int wpa_ctrl_pending(struct wpa_ctrl *ctrl);
- *     - Returns 1 if there are pending event messages, 0 otherwise.
+ *     - Returns 1 if there are pending event messages, 0 if not, and -1
+ *       once the connection is broken.
  *
  *   int wpa_ctrl_recv(struct wpa_ctrl *ctrl,
  *                     char *reply, size_t *reply_len);
  *     - Receives one pending event message.
+ *
+ *   int wpa_ctrl_get_fd(struct wpa_ctrl *ctrl);
+ *     - The connection's socket, to poll() for events.
  *
  * =========================================================================
  * SCAN_RESULTS
@@ -65,15 +69,9 @@
 #include <pthread.h>
 
 /*
- * On QNX, use the SDP's own header from the "WPA2/WPA3/IEEE 802.1X Supplicant
- * 2.11 for use with io-sock" package. It's installed versioned, as
- * $QNX_TARGET/usr/include/wpa_ctrl-2.11.h (there's no plain wpa_ctrl.h), and
- * must match libwpactrl-2.11 (see WPA_SUPPLICANT_VERSION in CMakeLists.txt).
- * It declares QNX-only API (e.g. wpa_ctrl_set_cmd_timeout()) that upstream
- * hostap headers lack, so don't substitute one.
- *
- * Non-QNX host builds (syntax checks, parser tests) get these prototypes
- * only and must link stub implementations.
+ * The SDP's header must match libwpactrl-2.11 (WPA_SUPPLICANT_VERSION in
+ * CMakeLists.txt). Don't replace it with an upstream hostap one, which lacks
+ * QNX-only functions. Host builds get these prototypes and link a fake.
  */
 #ifdef __QNX__
 #include <wpa_ctrl-2.11.h>
@@ -95,62 +93,43 @@ int              wpa_ctrl_get_fd(struct wpa_ctrl *ctrl);
 #endif
 
 /**
- * Reply buffer size for wpa_ctrl_request().
- *
- * wpa_supplicant builds most control replies, SCAN_RESULTS included, in a
- * fixed 4096-byte buffer and silently stops adding rows when it is full
- * (roughly 50-60 APs). A larger client buffer does not help. We keep 4096 and
- * detect a full reply so truncation shows up in the log instead of skewing
- * the analysis without warning.
+ * Reply buffer size. A longer SCAN_RESULTS reply is cut here, after about 50-60
+ * APs, and WPA_REPLY_TRUNC_THRESHOLD makes that show in the log.
  */
 #define WPA_REPLY_BUF_SIZE        4096
 
-/** A reply this close to the server's 4096-byte cap is assumed truncated. */
+/** A reply at least this long is assumed cut. */
 #define WPA_REPLY_TRUNC_THRESHOLD (WPA_REPLY_BUF_SIZE - 128)
 
-/* =========================================================================
- * Scanner Context (opaque struct defined in header)
- * ========================================================================= */
-
 struct wifi_scanner {
-    struct wpa_ctrl  *ctrl_conn;      /**< Command connection to wpa_supplicant */
-    struct wpa_ctrl  *monitor_conn;   /**< Event monitoring connection */
+    struct wpa_ctrl  *ctrl_conn;      /**< For requests. NULL after a failed reopen */
+    struct wpa_ctrl  *monitor_conn;   /**< For events. NULL after a failed re-attach */
 
-    char              ctrl_path[WPA_CTRL_PATH_MAX]; /**< Control socket path */
+    char              ctrl_path[WPA_CTRL_PATH_MAX];
 
-    scan_buffer_t    *shared_buffer;  /**< Pointer to shared scan results */
-    pthread_mutex_t  *buffer_mutex;   /**< Mutex protecting shared_buffer */
-    pthread_cond_t   *buffer_cond;    /**< Condition var for new-data signal */
+    scan_buffer_t    *shared_buffer;  /**< Guarded by buffer_mutex */
+    pthread_mutex_t  *buffer_mutex;
+    pthread_cond_t   *buffer_cond;
 
-    /**
-     * Private staging area. Results are parsed here without holding the
-     * mutex, then copied into shared_buffer under it, which keeps the
-     * critical section (and any priority-inheritance boost) short.
-     */
+    /** Results are parsed here without the mutex, which keeps the locked copy
+        into shared_buffer (and any priority-inheritance boost) short. */
     scan_result_t     staging[MAX_SCAN_RESULTS];
 
-    uint32_t          period_ms;      /**< Fixed scan period (SCAN request to SCAN request) */
+    uint32_t          period_ms;
     uint64_t          cycles;         /**< Completed schedule slots */
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
-    uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep; else high-res timer */
+    uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep, else high-res timer */
 
-    volatile int      running;        /**< Flag to control the scan loop */
+    volatile int      running;
 };
 
-/* =========================================================================
- * Internal Helper: Absolute-Deadline Sleep
- * ========================================================================= */
-
 /**
- * @brief Sleep until an absolute CLOCK_MONOTONIC deadline.
+ * @brief Sleep until a CLOCK_MONOTONIC deadline. A cancellation point.
  *
- * tolerance_ns == 0: clock_nanosleep(TIMER_ABSTIME), tick-aligned expiry.
- * tolerance_ns  > 0: (QNX) high-resolution timer. Set the thread's timeout
- * tolerance, then block in STATE_NANOSLEEP until the absolute deadline.
- * Both are cancellation points.
+ * @p tolerance_ns: see WAKE_TOLERANCE_NS_DEFAULT.
  *
- * @return 0 on success, or an errno value (EINTR is returned to the caller).
+ * @return 0, or an errno value, EINTR included.
  */
 static int sleep_until(const struct timespec *deadline, uint32_t tolerance_ns)
 {
@@ -175,19 +154,11 @@ static int sleep_until(const struct timespec *deadline, uint32_t tolerance_ns)
     return clock_nanosleep(CLOCK_MONOTONIC, (int)TIMER_ABSTIME, deadline, NULL);
 }
 
-/* =========================================================================
- * Internal Helper: Send Command to wpa_supplicant
- * ========================================================================= */
-
 /**
- * @brief Send a command string to wpa_supplicant and receive the reply.
+ * @brief wpa_ctrl_request() with logging and a NUL-terminated reply.
  *
- * This is a thin wrapper around wpa_ctrl_request() with logging.
- *
- * @param ctrl       wpa_ctrl control connection.
- * @param cmd        Command string (e.g., "SCAN", "SCAN_RESULTS").
- * @param reply      Buffer to receive the reply.
- * @param reply_len  In: size of reply buffer. Out: length of received reply.
+ * @param reply_len  In: room in @p reply, leaving one byte for the NUL.
+ *                   Out: the reply's length.
  * @return 0 on success, -2 on a timeout, -1 on another error.
  */
 static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
@@ -207,7 +178,6 @@ static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
         return -1;
     }
 
-    /* Null-terminate the reply for safe string operations. */
     if (*reply_len < WPA_REPLY_BUF_SIZE) {
         reply[*reply_len] = '\0';
     } else {
@@ -272,20 +242,14 @@ static int send_command(wifi_scanner_t *scanner, const char *cmd,
     return rc;
 }
 
-/* =========================================================================
- * Internal Helper: Re-attach Monitor Connection
- * ========================================================================= */
-
 /**
- * @brief Re-establish the monitor connection if it has been dropped.
+ * @brief Replace the monitor connection.
  *
- * wpa_supplicant silently detaches monitor connections whose outgoing
- * socket buffer overflows (e.g., events accumulated during our sleep
- * interval). When this happens, wpa_ctrl_pending() starts returning -1.
- * The only recovery is to close the old connection and open+attach a new one.
+ * wpa_supplicant silently detaches a monitor whose socket buffer overflows,
+ * for example with events that pile up while the scanner sleeps. From then on
+ * wpa_ctrl_pending() returns -1, and only a new connection helps.
  *
- * @param scanner  Scanner context.
- * @return 0 on success, -1 if re-attachment failed.
+ * @return 0 on success, -1 with monitor_conn NULL on failure.
  */
 static int reattach_monitor(wifi_scanner_t *scanner)
 {
@@ -315,23 +279,13 @@ static int reattach_monitor(wifi_scanner_t *scanner)
     return 0;
 }
 
-/* =========================================================================
- * Internal Helper: Drain Pending Monitor Events
- * ========================================================================= */
-
 /**
- * @brief Drain all pending events from the monitor connection.
+ * @brief Discard queued monitor events, re-attaching a broken connection.
  *
- * Must be called before issuing a new SCAN command so that
- * wait_for_scan_complete() only sees events from the new scan, not
- * stale leftovers from wpa_supplicant's background activity.
+ * Call before SCAN, so wait_for_scan_complete() can't take an earlier scan's
+ * event for the new one's.
  *
- * If wpa_ctrl_pending() returns -1 (broken connection), triggers
- * automatic re-attachment.
- *
- * @param scanner  Scanner context with the monitor connection.
- * @return 0 if the monitor connection is healthy, -1 if broken and
- *         re-attachment failed.
+ * @return 0 with a working connection, -1 if the re-attach failed.
  */
 static int drain_pending_events(wifi_scanner_t *scanner)
 {
@@ -376,27 +330,14 @@ static int drain_pending_events(wifi_scanner_t *scanner)
 #define FAIL_DRIVER       "scan failed in the driver"
 #define FAIL_RESULTS      "SCAN_RESULTS failed"
 
-/* =========================================================================
- * Internal Helper: Wait for Scan Completion Event
- * ========================================================================= */
-
 /**
- * @brief Wait for the CTRL-EVENT-SCAN-RESULTS event on the monitor connection.
+ * @brief Wait for the scan to finish: CTRL-EVENT-SCAN-RESULTS or -FAILED.
  *
- * After sending a SCAN command, wpa_supplicant performs the scan
- * asynchronously. When complete, it sends one of:
- *   <3>CTRL-EVENT-SCAN-RESULTS   (success)
- *   <3>CTRL-EVENT-SCAN-FAILED    (driver/firmware error)
+ * The deadline is absolute, so unrelated events don't extend the wait past
+ * SCAN_COMPLETE_TIMEOUT_MS.
  *
- * Blocks in poll() on the monitor socket (wpa_ctrl_get_fd()), so the thread
- * sleeps until an event arrives and wakes as soon as it does. The total
- * wait is bounded by SCAN_COMPLETE_TIMEOUT_MS against an absolute
- * CLOCK_MONOTONIC deadline, so unrelated events (state changes, BSS
- * added/removed) don't extend it. poll() is a cancellation point.
- *
- * @param scanner  Scanner context with the monitor connection.
- * @return NULL once the scan-complete event arrives, else why it didn't
- *         (FAIL_DRIVER, FAIL_NO_EVENT or FAIL_MONITOR).
+ * @return NULL when the results are ready, else why not (FAIL_DRIVER,
+ *         FAIL_NO_EVENT or FAIL_MONITOR).
  */
 static const char *wait_for_scan_complete(wifi_scanner_t *scanner)
 {
@@ -448,7 +389,6 @@ static const char *wait_for_scan_complete(wifi_scanner_t *scanner)
             return FAIL_MONITOR;
         }
 
-        /* Drain everything that's queued; return on the first verdict. */
         while ((rc = wpa_ctrl_pending(scanner->monitor_conn)) > 0) {
             event_len = sizeof(event_buf) - 1;
             if (wpa_ctrl_recv(scanner->monitor_conn, event_buf, &event_len) != 0) {
@@ -483,10 +423,6 @@ static const char *wait_for_scan_complete(wifi_scanner_t *scanner)
     }
     return FAIL_NO_EVENT;
 }
-
-/* =========================================================================
- * Internal Helper: Query the Association
- * ========================================================================= */
 
 /**
  * @brief Fill @p out from STATUS, and SIGNAL_POLL when associated.
@@ -539,13 +475,6 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
     LOG_INF("Initializing Wi-Fi scanner (ctrl_path=%s, period=%u ms)",
             ctrl_path, period_ms);
 
-    /*
-     * Allocate the scanner context.
-     *
-     * Note: This allocation happens once during initialization (not in a
-     * real-time path), so malloc() is acceptable here. In the scan loop
-     * itself, we use only fixed-size stack/static buffers.
-     */
     scanner = (wifi_scanner_t *)calloc(1, sizeof(wifi_scanner_t));
     
     if (!scanner) {
@@ -562,12 +491,8 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
 
     scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
     if (!scanner->ctrl_conn) {
-        /*
-         * Common causes on the QNX image:
-         *   ENOENT -- wrong interface name (default bcm0; see -i), or
-         *             wpa_supplicant isn't running on that interface.
-         *   EACCES -- not running as root; the socket is root-only.
-         */
+        /* ENOENT: wrong interface (-i), or wpa_supplicant isn't running on it.
+           EACCES: not root. */
         LOG_ERR("wpa_ctrl_open(%s) failed for control connection: %s",
                 scanner->ctrl_path, strerror(errno));
         free(scanner);
@@ -591,12 +516,7 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
         return NULL;
     }
 
-    /*
-     * Probe wpa_supplicant state to catch misconfiguration early.
-     * A healthy interface shows wpa_state=DISCONNECTED (or INACTIVE).
-     * If the interface is down or the driver isn't loaded, this will
-     * show an error state that makes the problem obvious in the log.
-     */
+    /* Logged so a down interface or a missing driver is obvious at startup. */
     {
         char status_reply[WPA_REPLY_BUF_SIZE];
         size_t status_len = sizeof(status_reply) - 1;
@@ -690,7 +610,7 @@ void *wifi_scanner_run(void *arg)
         }
     }
 
-    /* Slot 0 starts now; slot N starts at exactly next + N * period. */
+    /* Slot 0 starts now, and slot N exactly N periods later. */
     clock_gettime(CLOCK_MONOTONIC, &next);
 
     while (scanner->running) {
@@ -792,8 +712,6 @@ void *wifi_scanner_run(void *arg)
             int             rc;
             int64_t         lateness_ns;
 
-            /* Next slot on the fixed grid; schedule_advance() skips whole
-               slots after an overrun. */
             scanner->cycles++;
 
             clock_gettime(CLOCK_MONOTONIC, &now);

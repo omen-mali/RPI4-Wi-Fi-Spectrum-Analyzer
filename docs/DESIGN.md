@@ -1,8 +1,9 @@
 # Design notes
 
 Why the analyzer, its tests and its CI are built the way they are. The [README](../README.md) says
-what they do and how to run them, the [CHANGELOG](../CHANGELOG.md) what changed in each release, and
-[QNX-TARGET.md](QNX-TARGET.md) what the QNX image they run on does.
+what they do and how to run them, the [CHANGELOG](../CHANGELOG.md) what changed in each release,
+[QNX-TARGET.md](QNX-TARGET.md) what the QNX image they run on does, and [PLATFORM.md](PLATFORM.md)
+the hardware, QNX and Wi-Fi background the code relies on.
 
 ## Runtime
 
@@ -20,15 +21,50 @@ what they do and how to run them, the [CHANGELOG](../CHANGELOG.md) what changed 
   priority-inheriting mutex, and a writer thread does the I/O. When the ring is full, lines are
   dropped and counted, because a real-time thread must never wait on storage. JSON events (`-j`)
   share the ring and writer, so a stalled reader of stdout can't block one either.
-- **Priorities.** Scanner `SCHED_FIFO` 15, logger writer RR 11, analyzer RR 10. The image starts
-  wpa_supplicant at 10r, where CPU load slows its replies. At 14r they match idle. Making that chain
-  permanent is #4.
-- **Shared data under `PTHREAD_PRIO_INHERIT` mutexes.** Scan results are parsed in place into a
-  staging buffer and copied in under the lock, which keeps the critical section short and the scan
-  path free of allocation.
 - **Regulatory domain in two places.** The app filters channels with its own tables (`-c`), but the
   radio's domain comes only from wpa_supplicant's `country=`. The app can't fix the radio, so it
   reads `GET country` at startup and warns when the two differ.
+- **Two connections to wpa_supplicant.** Requests go on one, and events arrive on the other, which is
+  attached as a monitor. Before each `SCAN` the scanner drains stale events, so an earlier scan's
+  completion can't end the wait. A request that timed out gets a fresh connection, because its late
+  reply would be read as the next answer, and a broken monitor is re-attached
+  ([libwpactrl's behaviour](PLATFORM.md#wpa_supplicant-and-libwpactrl)).
+- **No allocation after startup.** The scanner and analyzer contexts are allocated once. The scan
+  loop uses fixed buffers and parses replies in place, and the logger's ring is static, because
+  `malloc()` can block.
+
+## Threads
+
+- **Four threads, by priority.** The scanner (`SCHED_FIFO` 15) runs the schedule and talks to
+  wpa_supplicant. The logger's writer (RR 11) does all output. The analyzer (RR 10) scores each
+  scan. `main()` only starts them and waits for a signal. The image starts wpa_supplicant at 10r,
+  where CPU load slows its replies. At 14r they match idle. Making that chain permanent is #4.
+- **Explicit scheduling.** Each thread is created with `PTHREAD_EXPLICIT_SCHED`, its own policy and
+  priority, and a 64 KB stack, because otherwise it takes its creator's. Priorities above 63 need an
+  ability that `main()` requests first. The logger's writer falls back to default attributes when it
+  can't get its priority, so logging still works without real-time privileges.
+- **Startup order.** `main()` blocks SIGINT and SIGTERM before creating any thread, so every thread
+  inherits the mask, then starts the logger, so every later step can log. Next come the abilities,
+  the shared buffer, the scanner's connections (which log wpa_supplicant's `STATUS`, so a down
+  interface shows at once), the country check, the analyzer, and last the scanner and analyzer
+  threads. A failure at any step undoes the steps before it.
+- **Signals.** `main()` collects SIGINT and SIGTERM with `sigwait()`, so there's no signal handler
+  and none of its restrictions. Both are reset to their default action after blocking, because a
+  shell starts a background job with SIGINT ignored, and QNX's `sigwait()` never returns an ignored
+  signal. With `-j`, SIGPIPE is ignored, so a closed reader fails a write instead of killing a root
+  process mid-cycle, and the error handler stops the analyzer by sending itself SIGTERM.
+- **Handing a scan over.** The scanner parses into a staging buffer without the lock, copies the
+  result into the shared `scan_buffer_t` under a `PTHREAD_PRIO_INHERIT` mutex, and signals a
+  condition variable. That keeps the critical section, and any priority boost, short. The analyzer
+  copies the buffer under the lock and works on its copy. A new timestamp marks a new scan, so a scan
+  with no APs still counts, and a failed cycle publishes its reason instead of results. If the
+  analyzer misses a publish, it still reports every skipped slot, from the running overrun total.
+- **Stopping.** `main()` cancels and joins the scanner, then the analyzer, then shuts the modules down
+  in reverse order and the logger last, so it writes every queued line and the final `shutdown`
+  event. The threads block only at cancellation points: `poll()`, the schedule's sleep, the
+  requests' `select()` and `pthread_cond_wait()`. Code that must not stop halfway holds cancellation
+  off, such as replacing the control connection. The analyzer, cancelled in `pthread_cond_wait()`,
+  holds the buffer mutex again, so a cleanup handler releases it before `main()` destroys it.
 
 ## Testing
 

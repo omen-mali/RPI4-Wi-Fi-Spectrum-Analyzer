@@ -1,43 +1,9 @@
 /**
  * @file main.c
- * @brief Application entry point for the Wi-Fi Spectrum Analyzer.
+ * @brief Command line, startup, and clean shutdown on SIGINT or SIGTERM.
  *
- * Orchestrates initialization of all modules, creates the shared data
- * structures, spawns real-time threads, and handles clean shutdown on
- * SIGINT/SIGTERM.
- *
- * =========================================================================
- * STARTUP SEQUENCE
- * =========================================================================
- *
- *   1. Block signals in the main thread (so child threads inherit the mask).
- *   2. Initialize the logger.
- *   3. (QNX-specific) Request elevated privileges via procmgr_ability().
- *   4. Initialize the shared scan buffer, mutex (with PRIO_INHERIT), and
- *      condition variable.
- *   5. Initialize the Wi-Fi scanner module.
- *   6. Initialize the channel analyzer module.
- *   7. Spawn the scanner thread (SCHED_FIFO, high priority).
- *   8. Spawn the analyzer thread (SCHED_RR, lower priority).
- *   9. Wait for a termination signal (SIGINT or SIGTERM) using sigwait().
- *  10. Cancel and join both threads.
- *  11. Shut down modules and clean up.
- *
- * =========================================================================
- * SIGNAL HANDLING BEST PRACTICES
- * =========================================================================
- *
- * On QNX (and POSIX in general), the recommended approach for signal
- * handling in multi-threaded applications is:
- *
- *   - Block all signals in all threads (threads inherit the mask from
- *     the thread that created them).
- *   - Dedicate one thread (here, the main thread) to call sigwait(),
- *     which synchronously waits for a signal.
- *   - This avoids the many pitfalls of async signal handlers (limited
- *     set of async-signal-safe functions, reentrancy issues, etc.).
- *
- * =========================================================================
+ * SIGINT and SIGTERM are blocked before any thread starts, and main() collects
+ * them with sigwait(), so there's no signal handler.
  */
 
 #include "config.h"
@@ -60,49 +26,26 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
-/*
- * QNX-specific header for process manager abilities (privilege escalation).
- * Only included when building for QNX.
- */
 #ifdef __QNX__
-#include <sys/procmgr.h>
+#include <sys/procmgr.h>   /* procmgr_ability() */
 #endif
 
 /* =========================================================================
  * Shared State
  * ========================================================================= */
 
-/** Shared scan results buffer (written by scanner, read by analyzer). */
-static scan_buffer_t   shared_scan_buffer;
-
-/** Mutex protecting the shared scan buffer (PTHREAD_PRIO_INHERIT). */
+static scan_buffer_t   shared_scan_buffer;   /* guarded by scan_buffer_mutex */
 static pthread_mutex_t scan_buffer_mutex;
+static pthread_cond_t  scan_buffer_cond;     /* signalled after each scan cycle */
 
-/** Condition variable signaled when new scan data is available. */
-static pthread_cond_t  scan_buffer_cond;
-
-/* =========================================================================
- * Internal: Initialize Shared Resources
- * ========================================================================= */
-
-/**
- * @brief Initialize the shared scan buffer, mutex, and condition variable.
- *
- * The mutex is created with PTHREAD_PRIO_INHERIT to prevent priority
- * inversion between the scanner (high priority) and analyzer (low priority)
- * threads.
- *
- * @return 0 on success, -1 on failure.
- */
+/** The mutex inherits priority, so the analyzer can't hold up the scanner. */
 static int init_shared_resources(void)
 {
     pthread_mutexattr_t mutex_attr;
     int rc;
 
-    /* Zero-initialize the scan buffer. */
     memset(&shared_scan_buffer, 0, sizeof(shared_scan_buffer));
 
-    /* Create the mutex with priority inheritance protocol. */
     rc = pthread_mutexattr_init(&mutex_attr);
     if (rc != 0) {
         LOG_ERR("mutexattr_init failed: %s", strerror(rc));
@@ -124,7 +67,6 @@ static int init_shared_resources(void)
         return -1;
     }
 
-    /* Create the condition variable (default attributes are fine). */
     rc = pthread_cond_init(&scan_buffer_cond, NULL);
     if (rc != 0) {
         LOG_ERR("cond_init for scan buffer failed: %s", strerror(rc));
@@ -135,30 +77,18 @@ static int init_shared_resources(void)
     return 0;
 }
 
-/**
- * @brief Destroy the shared mutex and condition variable.
- */
 static void cleanup_shared_resources(void)
 {
     pthread_cond_destroy(&scan_buffer_cond);
     pthread_mutex_destroy(&scan_buffer_mutex);
 }
 
-/* =========================================================================
- * Internal: QNX Privilege Setup
- * ========================================================================= */
-
 /**
- * @brief Request elevated privileges needed for real-time operation.
+ * @brief Request the abilities for high priorities and direct I/O.
  *
- * On QNX, unprivileged processes have a priority ceiling (typically 63).
- * To use higher priorities, the process must have PROCMGR_AID_PRIORITY.
- * Similarly, certain I/O operations may require PROCMGR_AID_IO.
+ * QNX caps an unprivileged process at priority 63. A refusal is only logged.
  *
- * Best practice: Request only the abilities you actually need, and drop
- * them after thread creation if they're no longer required.
- *
- * @return 0 on success, -1 on failure.
+ * @return Always 0.
  */
 static int setup_qnx_privileges(void)
 {
@@ -186,18 +116,11 @@ static int setup_qnx_privileges(void)
     return 0;
 }
 
-/* =========================================================================
- * Internal: Signal Handling Setup
- * ========================================================================= */
-
 /**
- * @brief Block SIGINT and SIGTERM in the calling thread.
+ * @brief Block SIGINT and SIGTERM, and put them in @p wait_set for sigwait().
  *
- * Since threads inherit the signal mask from their creator, calling this
- * before pthread_create() ensures the child threads also have these
- * signals blocked. Only the main thread will handle them via sigwait().
+ * Call before creating any thread, so they all inherit the mask.
  *
- * @param[out] wait_set  Filled with the set of signals to wait for.
  * @return 0 on success, -1 on failure.
  */
 static int block_termination_signals(sigset_t *wait_set)
@@ -219,10 +142,6 @@ static int block_termination_signals(sigset_t *wait_set)
 
     return 0;
 }
-
-/* =========================================================================
- * Internal: Command-Line Parsing
- * ========================================================================= */
 
 static void print_usage(const char *prog)
 {
@@ -247,15 +166,10 @@ static void print_usage(const char *prog)
 }
 
 /**
- * @brief Parse argv: build the control socket path and pick the country.
+ * @brief Parse argv. Options that aren't given get their defaults.
  *
- * @param[out] ctrl_path      Receives "<WPA_CTRL_DIR>/<iface>".
- * @param      ctrl_path_len  Size of ctrl_path.
- * @param[out] country        Receives the -c value (or the default).
- * @param[out] period_ms      Receives the -p value (or SCAN_PERIOD_MS).
- * @param[out] tolerance_ns   Receives the -T value (or WAKE_TOLERANCE_NS_DEFAULT).
- * @param[out] iface_out      Receives the -i value (or WIFI_IFACE_DEFAULT).
- * @param[out] json_out       Receives 1 with -j, 2 with -J, else 0.
+ * @param[out] ctrl_path  "<WPA_CTRL_DIR>/<iface>".
+ * @param[out] json_out   1 with -j, 2 with -J, else 0.
  * @return 0 to continue, 1 if help was printed, -1 on invalid arguments.
  */
 static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_len,
@@ -375,10 +289,6 @@ static void on_events_closed(int err)
     }
     kill(getpid(), SIGTERM);
 }
-
-/* =========================================================================
- * main()
- * ========================================================================= */
 
 int main(int argc, char *argv[])
 {
@@ -546,11 +456,6 @@ int main(int argc, char *argv[])
     /* ----- Step 9: Wait for termination signal ----- */
     LOG_INF("Application running. Press Ctrl+C or send SIGTERM to stop.");
 
-    /*
-     * sigwait() blocks until one of the signals in wait_set is delivered.
-     * This is the recommended POSIX pattern for multi-threaded signal
-     * handling -- synchronous, safe, no async-signal-safety concerns.
-     */
     if (sigwait(&wait_set, &caught_signal) != 0) {
         LOG_ERR("sigwait failed: %s", strerror(errno));
     } else {

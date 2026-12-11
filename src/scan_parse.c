@@ -1,19 +1,12 @@
 /**
  * @file scan_parse.c
- * @brief SCAN_RESULTS parsing and frequency-to-channel mapping.
+ * @brief wpa_supplicant reply parsing (see scan_parse.h).
  *
- * wpa_supplicant's SCAN_RESULTS reply is a header line followed by one
- * tab-separated row per AP:
+ * A SCAN_RESULTS reply is a header line, then one tab-separated row per AP,
+ * with an empty SSID for a hidden network:
  *
  *     bssid / frequency / signal level / flags / ssid
  *     00:11:22:33:44:55\t2412\t-45\t[WPA2-PSK-CCMP][ESS]\tMyNetwork
- *     AA:BB:CC:DD:EE:FF\t5180\t-67\t[WPA2-PSK-CCMP][ESS]\tOtherNet
- *
- *   - bssid:        MAC address of the AP
- *   - frequency:    center frequency in MHz
- *   - signal level: RSSI in dBm (negative)
- *   - flags:        security and capability flags (not used here)
- *   - ssid:         network name, empty for a hidden network
  */
 
 #include "scan_parse.h"
@@ -23,24 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* =========================================================================
- * Frequency-to-Channel Conversion
- * ========================================================================= */
-
-/**
- * @brief Convert a Wi-Fi center frequency in MHz to a channel number.
- *
- *   2.4 GHz band:
- *     Channel 1-13:  freq = 2407 + (channel * 5)  =>  channel = (freq - 2407) / 5
- *     Channel 14:    freq = 2484  (special case)
- *
- *   5 GHz band:
- *     Channel = (freq - 5000) / 5
- *     Example: 5180 MHz => channel 36,  5745 MHz => channel 149
- *
- * @param freq_mhz  Center frequency in MHz.
- * @return Channel number, or 0 if the frequency is unrecognized.
- */
 uint8_t scan_freq_to_channel(uint16_t freq_mhz)
 {
     if (freq_mhz == 2484) {
@@ -55,12 +30,6 @@ uint8_t scan_freq_to_channel(uint16_t freq_mhz)
     return 0;
 }
 
-/**
- * @brief Determine which band a frequency belongs to.
- *
- * @param freq_mhz  Center frequency in MHz.
- * @return BAND_5_GHZ for 5000 MHz and above, otherwise BAND_2_4_GHZ.
- */
 wifi_band_t scan_freq_to_band(uint16_t freq_mhz)
 {
     if (freq_mhz >= 5000) {
@@ -69,22 +38,15 @@ wifi_band_t scan_freq_to_band(uint16_t freq_mhz)
     return BAND_2_4_GHZ;
 }
 
-/* =========================================================================
- * SCAN_RESULTS Parsing
- * ========================================================================= */
-
 /**
  * @brief Split off the next delimiter-separated field, in place.
  *
- * Unlike strtok_r(), this keeps empty fields: "a\t\tb" yields "a", "", "b".
- * That matters for SCAN_RESULTS, where hidden networks leave the SSID column
- * empty (the line ends in "\t"). strtok_r() would collapse that and return
- * NULL for the SSID.
+ * Unlike strtok_r(), this keeps empty fields, so a hidden network's empty SSID
+ * column isn't lost.
  *
- * @param cursor  In/out: start of the remaining text; advanced past the
- *                delimiter, or set to NULL once the last field is returned.
- * @param delim   Field delimiter character.
- * @return The field (NUL-terminated in place), or NULL if no field remains.
+ * @param cursor  Start of the remaining text. Moved past the delimiter, or set
+ *                to NULL with the last field.
+ * @return The field, or NULL if none is left.
  */
 static char *next_field(char **cursor, char delim)
 {
@@ -141,21 +103,6 @@ static void copy_ssid(char *dst, const char *src)
     }
 }
 
-/**
- * @brief Parse the text response from a SCAN_RESULTS command into
- *        structured scan_result_t entries.
- *
- * The response is tokenized IN PLACE (it is modified), so no allocation
- * happens on this real-time path. Lines that are missing the bssid,
- * frequency or signal field, or have an unparseable frequency or signal
- * level, are skipped.
- * An empty or missing SSID (hidden network) gives an empty string.
- *
- * @param response     Mutable SCAN_RESULTS text (header line + rows).
- * @param results      Output array of scan_result_t entries.
- * @param max_results  Maximum number of entries to write.
- * @return Number of entries successfully parsed.
- */
 size_t scan_parse_results(char *response,
                           scan_result_t *results,
                           size_t max_results)
@@ -164,7 +111,7 @@ size_t scan_parse_results(char *response,
     char  *line;
     size_t count = 0;
 
-    /* Skip the header line ("bssid / frequency / signal level / ..."). */
+    /* the header line */
     (void)next_field(&cursor, '\n');
 
     while (count < max_results && (line = next_field(&cursor, '\n')) != NULL) {

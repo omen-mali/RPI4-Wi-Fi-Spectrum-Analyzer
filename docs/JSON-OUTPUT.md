@@ -46,12 +46,12 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 | type | keys |
 | --- | --- |
 | `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns` |
-| `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of wpa_supplicant's 4096-byte cap, so the AP list is probably cut short) |
-| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on the same radio, such as a guest network: the same frequency, and a BSSID that may differ in its first octet and within the last octet's block of 16. A heuristic, so a separate same-vendor AP in that block would match too), `same_router` (bool: `same_radio`, or a BSSID in the same block on the other band, the router's other radio) |
-| `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading. The QNX Broadcom driver lacks `SIGNAL_POLL`: when the scan lists the connected AP, its `ap` line (`own: true`) gives the signal in `dbm`. |
+| `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of the analyzer's 4096-byte buffer, so the AP list is probably cut short) |
+| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on its radio, such as a guest network), `same_router` (bool: `same_radio`, or the router's radio on the other band) |
+| `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading |
 | `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (the number of `ap` lines with `same_router: true`) |
-| `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`). |
+| `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`) |
 | `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
 | `dropped` | `count` (events lost) |
 | `shutdown` | `exit_code` |
@@ -59,6 +59,18 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 Numbers without a type above are integers. `channel` lists only the channels the regulatory
 domain allows. `aps` and `score` leave out every `same_router` AP, so the scores rate each channel
 for the connected router's radio in that band, given its neighbours.
+
+`same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
+block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block
+counts as its radio on the same frequency, and as its router's other radio on the other band. A
+separate AP of the same make in that block would match too, and a second 5 GHz radio on another
+channel doesn't match while the Pi is on 5 GHz.
+
+The QNX Broadcom driver has no `SIGNAL_POLL`, so `rssi` and `linkspeed` are always null there. When
+the scan lists the connected AP, its `ap` line (`own: true`) gives the signal in `dbm`.
+
+With about 150 or more APs nearby, every cycle can end in `SCAN_RESULTS failed`
+([why, and a workaround](QNX-TARGET.md#wpa_supplicant)).
 
 `ssid` is wpa_supplicant's escaped text, JSON-escaped on top. It writes a byte it can't print as
 `\xNN`, and `\\`, `\"`, `\e`, `\n`, `\r` and `\t` as two characters, so `\xNN` in the text arrives as

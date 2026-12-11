@@ -1,8 +1,7 @@
 # QNX target notes
 
-What the QNX 8.0 Quick Start image for the Raspberry Pi 4 (developed against 8.0.5) does that
-isn't obvious from its documentation, found while bringing the analyzer up on it. Setup steps are
-in the [README](../README.md#deploying-to-the-raspberry-pi).
+What the QNX 8.0 Quick Start image for the Raspberry Pi 4 (checked on 8.0.5) does that isn't obvious
+from its documentation. Setup steps are in the [README](../README.md#deploying-to-the-raspberry-pi).
 
 ## Boot files are copied only when newer
 
@@ -37,13 +36,15 @@ sudo touch /boot/wpa_supplicant.conf                                  # then reb
 
 - `wpa_supplicant-2.11` runs at priority 10r with `ctrl_interface=/var/run/wpa_supplicant`, whose
   sockets are root-only.
-- The image has no `libwpactrl` and no `wpa_cli`. The SDP ships both for aarch64le,
+- The image has no `libwpactrl` and no `wpa_cli`. The SDP ships both for aarch64le, and
   `scripts/deploy.sh` copies the library.
-- `SCAN_RESULTS` replies stop at 4096 bytes, about 50-60 APs (#12).
+- Each reply is one datagram, and one bigger than `net.local.dgram.maxdgram` (8192 bytes) never
+  arrives. `SCAN_RESULTS` got there somewhere between 137 and 179 APs, and then it times out on every
+  scan (#32). `sudo sysctl -w net.local.dgram.maxdgram=65536` avoids that until the next reboot.
 
 ## Timing and processes
 
-- The system tick is 1 ms. `ClockPeriod()` is read-only on QNX 8, the tick can only be set at boot
+- The system tick is 1 ms. `ClockPeriod()` is read-only on QNX 8, so the tick can only be set at boot
   (`procnto -C`).
 - Sub-tick wakes need `TimerTimeout()` with `TIMER_TOLERANCE` and `_NTO_TIMEOUT_NANOSLEEP`, and the
   `PROCMGR_AID_HIGH_RESOLUTION_TIMER` ability.

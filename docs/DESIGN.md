@@ -1,8 +1,8 @@
 # Design notes
 
-Why the analyzer, its tests and its CI are built the way they are. What they do and how to run them
-is in the [README](../README.md), what changed in each release is in the [CHANGELOG](../CHANGELOG.md),
-facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
+Why the analyzer, its tests and its CI are built the way they are. The [README](../README.md) says
+what they do and how to run them, the [CHANGELOG](../CHANGELOG.md) what changed in each release, and
+[QNX-TARGET.md](QNX-TARGET.md) what the QNX image they run on does.
 
 ## Runtime
 
@@ -14,16 +14,15 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
   `CTRL-EVENT-SCAN-RESULTS`. Polling at 100 ms hid the firmware's scan time behind its quantization.
 - **High-resolution wake is opt-in (`-T`).** The system tick is 1 ms and can't be changed at run
   time, so `clock_nanosleep` wakes up to about 1 ms late. `TimerTimeout` with a tolerance wakes within
-  about 20 µs but needs root's high-resolution-timer ability. Whether it should be the default is
-  #14.
+  about 24 µs but needs root's high-resolution-timer ability. Whether it should be the default is #14.
 - **Asynchronous logger.** The synchronous logger stalled the scanner 6-12 ms on SD-card writes even
   when the wake itself was under 10 µs late. Log calls now copy into a bounded ring under a
   priority-inheriting mutex, and a writer thread does the I/O. When the ring is full, lines are
   dropped and counted, because a real-time thread must never wait on storage. JSON events (`-j`)
   share the ring and writer, so a stalled reader of stdout can't block one either.
 - **Priorities.** Scanner `SCHED_FIFO` 15, logger writer RR 11, analyzer RR 10. The image starts
-  wpa_supplicant at 10r, where CPU load slows its replies; at 14r they match idle. Making that
-  chain permanent is #4.
+  wpa_supplicant at 10r, where CPU load slows its replies. At 14r they match idle. Making that chain
+  permanent is #4.
 - **Shared data under `PTHREAD_PRIO_INHERIT` mutexes.** Scan results are parsed in place into a
   staging buffer and copied in under the lock, which keeps the critical section short and the scan
   path free of allocation.
@@ -57,10 +56,9 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
   it's awake and would need fork gating on a public repo. `scripts/ci-local.sh` builds and runs the
   smoke test when started and posts the results as commit statuses. It's written so a runner on a
   dedicated machine could call it unchanged later.
-- **What blocks a merge.** `main` requires `host` and `qnx/build`. `pi/smoke` is reported but not
-  required, so a merge doesn't wait for the Pi to be plugged in.
-- **`failure` versus `error`.** `failure` means the app misbehaved. `error` means the run couldn't be
-  judged: the Pi was unreachable, the run timed out, or the capture came back incomplete.
+- **`main` requires `host` and `qnx/build`**, but not `pi/smoke`, so a merge doesn't wait for the Pi to
+  be plugged in. A run that couldn't be judged posts `error` instead of `failure`, so an unreachable
+  Pi doesn't look like a broken app.
 - **Only a fresh capture is judged.** Each Pi run gets its own directory (`WSA_RUN_ID`), the previous
   local capture is removed first, and the remote exit status is kept in an rc file, so a stale or
   partial log can't pass.
@@ -79,10 +77,8 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
   validated and passed to the app as separate arguments, never through a shell string run as root.
 - **clang-tidy blocks on every enabled check.** Two analyzer checks are off: Annex K buffer functions
   (neither glibc nor QNX has them) and a `va_list` false positive after `va_start`.
-- **Releases.** The tag must equal `project(VERSION)`, checked by the hosted `version` job and again by
-  `--release` against the build it publishes. Only a binary that passed `pi/smoke` is published. The
-  QNX non-commercial licence allows handing out binaries only as demonstrations under its EULA, so
-  each release carries the EULA and a notice beside the changelog notes.
+- **The release tag is checked twice** against `project(VERSION)`: by the hosted `version` job, and by
+  `--release` against the build it publishes.
 
 ## Deferred
 

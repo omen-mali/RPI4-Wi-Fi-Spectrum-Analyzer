@@ -106,6 +106,42 @@ static char *next_field(char **cursor, char delim)
 }
 
 /**
+ * @brief Copy wpa_supplicant's escaped SSID text into @p dst (MAX_SSID_LEN).
+ *
+ * The text escapes bytes as \xNN and specials as \\, \" and so on, so it can
+ * run past 32 characters. When it's cut, a trailing partial escape is
+ * dropped, so a reader decoding the escapes never sees half of one.
+ */
+static void copy_ssid(char *dst, const char *src)
+{
+    size_t n;
+
+    snprintf(dst, MAX_SSID_LEN, "%s", src);
+    n = strlen(dst);
+    if (strlen(src) == n) {
+        return;
+    }
+    for (size_t k = 1; k <= 3 && k <= n; k++) {
+        size_t i = n - k;
+        size_t run = 0;
+
+        if (dst[i] != '\\') {
+            continue;
+        }
+        while (run < i && dst[i - 1 - run] == '\\') {
+            run++;
+        }
+        if (run % 2 != 0) {
+            continue;                   /* second half of "\\" */
+        }
+        if (k < ((i + 1 < n && dst[i + 1] == 'x') ? 4u : 2u)) {
+            dst[i] = '\0';
+        }
+        return;
+    }
+}
+
+/**
  * @brief Parse the text response from a SCAN_RESULTS command into
  *        structured scan_result_t entries.
  *
@@ -165,7 +201,7 @@ size_t scan_parse_results(char *response,
 
         r = &results[count];
         snprintf(r->bssid, sizeof(r->bssid), "%s", bssid);
-        snprintf(r->ssid,  sizeof(r->ssid),  "%s", ssid ? ssid : "");
+        copy_ssid(r->ssid, ssid ? ssid : "");
         r->freq_mhz   = (uint16_t)freq_val;
         r->signal_dbm = (int8_t)level_val;
         r->channel    = scan_freq_to_channel(r->freq_mhz);
@@ -179,4 +215,131 @@ size_t scan_parse_results(char *response,
     }
 
     return count;
+}
+
+/**
+ * @brief Split the next "key=value" line off @p cursor, in place.
+ * @return 1 with *key and *value set, 0 when no line is left. A line
+ *         without '=' gives an empty value.
+ */
+static int next_pair(char **cursor, char **key, char **value)
+{
+    char *line = next_field(cursor, '\n');
+    char *eq;
+
+    if (line == NULL) {
+        return 0;
+    }
+    eq = strchr(line, '=');
+    *key = line;
+    if (eq) {
+        *eq = '\0';
+        *value = eq + 1;
+    } else {
+        *value = line + strlen(line);
+    }
+    return 1;
+}
+
+void scan_parse_status(char *reply, link_info_t *out)
+{
+    char *cursor = reply;
+    char *key;
+    char *value;
+
+    memset(out, 0, sizeof(*out));
+    while (next_pair(&cursor, &key, &value)) {
+        if (strcmp(key, "wpa_state") == 0) {
+            snprintf(out->wpa_state, sizeof(out->wpa_state), "%s", value);
+        } else if (strcmp(key, "bssid") == 0) {
+            snprintf(out->bssid, sizeof(out->bssid), "%s", value);
+        } else if (strcmp(key, "ssid") == 0) {
+            copy_ssid(out->ssid, value);
+        } else if (strcmp(key, "freq") == 0) {
+            unsigned long f = strtoul(value, NULL, 10);
+            out->freq_mhz = (f <= UINT16_MAX) ? (uint16_t)f : 0;
+        }
+    }
+    out->connected = strcmp(out->wpa_state, "COMPLETED") == 0 && out->bssid[0] != '\0';
+}
+
+void scan_parse_signal_poll(char *reply, link_info_t *out)
+{
+    char *cursor = reply;
+    char *key;
+    char *value;
+    char *endp;
+
+    out->has_signal = 0;
+    while (next_pair(&cursor, &key, &value)) {
+        if (strcmp(key, "RSSI") == 0) {
+            long v = strtol(value, &endp, 10);
+            if (endp != value && v >= INT16_MIN && v <= INT16_MAX) {
+                out->rssi_dbm = (int16_t)v;
+                out->has_signal = 1;
+            }
+        } else if (strcmp(key, "LINKSPEED") == 0) {
+            unsigned long v = strtoul(value, &endp, 10);
+            if (endp != value && v <= UINT16_MAX) {
+                out->linkspeed_mbps = (uint16_t)v;
+            }
+        }
+    }
+}
+
+/** Parse "aa:bb:cc:dd:ee:ff" (any case) into @p out. @return 1, or 0 if malformed. */
+static int parse_mac(const char *s, unsigned char out[6])
+{
+    for (size_t i = 0; i < 6; i++) {
+        const char *p = s + 3 * i;
+        int         v = 0;
+
+        for (int k = 0; k < 2; k++) {
+            char c = p[k];
+            int  d = (c >= '0' && c <= '9') ? c - '0' :
+                     (c >= 'a' && c <= 'f') ? c - 'a' + 10 :
+                     (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+            if (d < 0) {
+                return 0;
+            }
+            v = v * 16 + d;
+        }
+        if (p[2] != (i < 5 ? ':' : '\0')) {
+            return 0;
+        }
+        out[i] = (unsigned char)v;
+    }
+    return 1;
+}
+
+/* Octets 2-5 equal, and the last octet in the same block of 16. Separate
+   APs from one vendor usually sit in different blocks. */
+static int same_block(const unsigned char a[6], const unsigned char b[6])
+{
+    return memcmp(a + 1, b + 1, 4) == 0 && (a[5] & 0xF0) == (b[5] & 0xF0);
+}
+
+unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link)
+{
+    unsigned char a[6], b[6];
+
+    if (!link->connected || !parse_mac(e->bssid, a) || !parse_mac(link->bssid, b)) {
+        return 0;
+    }
+    if (memcmp(a, b, sizeof(a)) == 0) {
+        return SCAN_OWN | SCAN_SAME_RADIO | SCAN_SAME_ROUTER;
+    }
+    if (!same_block(a, b) || link->freq_mhz == 0) {
+        return 0;
+    }
+    if (e->freq_mhz == link->freq_mhz) {
+        return SCAN_SAME_RADIO | SCAN_SAME_ROUTER;
+    }
+    return scan_freq_to_band(e->freq_mhz) != scan_freq_to_band(link->freq_mhz)
+               ? SCAN_SAME_ROUTER : 0;
+}
+
+int scan_is_same_router(const scan_result_t *e, const link_info_t *link)
+{
+    return (scan_router_flags(e, link) & SCAN_SAME_ROUTER) != 0;
 }

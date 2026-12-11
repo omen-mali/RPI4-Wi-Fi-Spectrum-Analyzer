@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Anonymize wpa_supplicant scan output or an analyzer log for committing.
+"""Anonymize wpa_supplicant scan output, an analyzer log or -j events for committing.
 
 Usage:
-    anonymize.py scan <in> <out>    SCAN_RESULTS text (header + tab-separated rows)
-    anonymize.py log  <in> <out>    wifi-analyzer log (with the logged STATUS reply)
+    anonymize.py scan  <in> <out>   SCAN_RESULTS text (header + tab-separated rows)
+    anonymize.py log   <in> <out>   wifi-analyzer log (with the logged STATUS reply)
+    anonymize.py jsonl <in> <out>   wifi-analyzer -j output
 
-Every MAC-shaped token becomes a stable, locally administered
-02:00:00:xx:xx:xx address, numbered in first-seen order. In scan mode the SSID
-column becomes net-NN (first-seen order; an empty SSID stays empty). In log
+MACs become locally administered xx:00:00:xx:xx:xx addresses that keep the
+16-address blocks the analyzer groups a router's networks by.
+In scan mode the SSID column becomes net-NN (first-seen order; an empty SSID stays empty). In log
 mode the values of ssid=, bssid=, address=, p2p_device_address= and uuid= are
 replaced, and ip_address= lines are dropped. An SSID quoted inside another
 line, as ssid="...", SSID "...", SSID='...' or SSID '...', becomes net-NN too,
 the same name as in the STATUS reply. These forms match in any letter case and
 also after another word ending in ssid (previous-ssid='...'); a name in any
 other form is left as it is, so check the result by eye. Each line keeps its
-own ending (LF or CRLF). The same input always gives the same output.
+own ending (LF or CRLF). In jsonl mode, at any depth, ssid values become
+net-NN, bssid and excluded_bssid values are mapped whole, and MACs in other
+strings are mapped. Each line is re-written compactly, keeping key order. A
+line that isn't a JSON object stops it with exit status 1 and no output file.
+The same input always gives the same output, numbered within that one file.
 """
 
+import json
 import re
 import sys
 
@@ -42,14 +48,25 @@ class Mapper:
     """Stable first-seen mappings for MACs, SSIDs and UUIDs."""
 
     def __init__(self):
-        self.macs = {}
+        self.blocks = {}
+        self.firsts = {}
         self.ssids = {}
         self.uuids = {}
 
     def mac(self, value):
-        """A locally administered MAC for value (case-insensitive)."""
-        n = first_seen(self.macs, value.lower())
-        return "02:00:00:%02x:%02x:%02x" % ((n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF)
+        """Map a MAC case-insensitively within its block: blocks of 16 (octets
+        2-5 and the last octet's high nibble) are numbered in first-seen order,
+        the low nibble is kept, and distinct first octets in a block map to 02,
+        06, 0a, ... A value that isn't a MAC maps to 02:00:00:00:00:00."""
+        if not MAC_RE.fullmatch(value):
+            return "02:00:00:00:00:00"
+        o = [int(x, 16) for x in value.split(":")]
+        n = first_seen(self.blocks, (tuple(o[1:5]), o[5] >> 4))
+        k = first_seen(self.firsts.setdefault(n, {}), o[0]) - 1
+        if n >= 1 << 20 or k >= 64:
+            raise Unmappable("too many addresses to keep apart")
+        return "%02x:00:00:%02x:%02x:%02x" % (
+            2 + 4 * k, n >> 12, (n >> 4) & 0xFF, (n & 0xF) << 4 | (o[5] & 0xF))
 
     def ssid(self, value):
         """net-NN for value; an empty (hidden) SSID stays empty."""
@@ -113,7 +130,7 @@ def anonymize_log(text, mapper):
             elif key == "uuid":
                 value = mapper.uuid(value)
             else:
-                value = mapper.mac(value) if MAC_RE.fullmatch(value) else "02:00:00:00:00:00"
+                value = mapper.mac(value)
             out.append(("%s=%s" % (key, value), ending))
             continue
         line = INLINE_SSID_RE.sub(lambda m: inline_ssid(m, mapper), line)
@@ -121,16 +138,58 @@ def anonymize_log(text, mapper):
     return join_lines(out)
 
 
+class Unmappable(Exception):
+    pass
+
+
+class NotJson(Unmappable):
+    """A jsonl input line that isn't a JSON object."""
+
+
+def anonymize_value(key, value, mapper):
+    """Map identifiers recursively in a parsed JSON value."""
+    if isinstance(value, dict):
+        return {k: anonymize_value(k, v, mapper) for k, v in value.items()}
+    if isinstance(value, list):
+        return [anonymize_value(key, v, mapper) for v in value]
+    if not isinstance(value, str):
+        return value
+    if key == "ssid":
+        return mapper.ssid(value)
+    if key in ("bssid", "excluded_bssid"):
+        return mapper.mac(value)
+    return mapper.macs_in(value)
+
+
+def anonymize_jsonl(text, mapper):
+    """Anonymize -j output, one JSON object per line."""
+    out = []
+    for i, (line, ending) in enumerate(split_lines(text), 1):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            raise NotJson("line %d: not JSON" % i) from None
+        if not isinstance(obj, dict):
+            raise NotJson("line %d: not JSON" % i)
+        out.append((json.dumps(anonymize_value(None, obj, mapper), separators=(",", ":")), ending))
+    return join_lines(out)
+
+
+MODES = {"scan": anonymize_scan, "log": anonymize_log, "jsonl": anonymize_jsonl}
+
+
 def main(argv):
-    """anonymize.py scan|log <in> <out>; returns the exit code."""
-    if len(argv) != 4 or argv[1] not in ("scan", "log"):
+    if len(argv) != 4 or argv[1] not in MODES:
         sys.stderr.write(__doc__)
         return 2
     mode, src, dst = argv[1:]
     with open(src, encoding="utf-8", errors="surrogateescape", newline="") as f:
         text = f.read()
-    fn = anonymize_scan if mode == "scan" else anonymize_log
-    result = fn(text, Mapper())
+    try:
+        result = MODES[mode](text, Mapper())
+    except Unmappable as e:
+        sys.stderr.write("anonymize.py: %s\n" % e)
+        return 1
     with open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(result)
     return 0

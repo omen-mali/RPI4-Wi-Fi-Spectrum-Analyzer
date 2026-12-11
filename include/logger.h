@@ -5,8 +5,9 @@
  * Provides an asynchronous logging facility suitable for use from
  * real-time threads. A call formats the line (timestamped at call time) and
  * copies it into a fixed ring buffer. A dedicated writer thread
- * (LOGGER_WRITER_PRIORITY, SCHED_RR) does all output to stderr, which on QNX
- * can be redirected to a file or slogger2. Callers never block on I/O.
+ * (LOGGER_WRITER_PRIORITY, SCHED_RR) does all output: log lines to stderr,
+ * which on QNX can be redirected to a file or slogger2, and -j event lines to
+ * their own sink. Callers never block on I/O.
  *
  * Best practices:
  *   - Always use these logging functions instead of raw printf/fprintf.
@@ -22,6 +23,8 @@
 #define WIFI_SPECTRUM_LOGGER_H
 
 #include "config.h"
+
+#include <stdio.h>
 
 /**
  * @brief Initialize the logging subsystem.
@@ -53,7 +56,8 @@ void logger_shutdown(void);
  *   [TIMESTAMP] [LEVEL] [file:line] message
  *
  * This function is thread-safe and doesn't block on I/O (only briefly on the
- * ring mutex). Output order matches call order.
+ * ring mutex). Output order matches call order, except that a line logged by
+ * a sink-error handler goes out at once, ahead of the queue.
  *
  * @param level   Severity level (LOG_DEBUG, LOG_INFO, LOG_WARN, LOG_ERROR).
  * @param file    Source file name (use __FILE__).
@@ -64,6 +68,37 @@ void logger_shutdown(void);
 void logger_log(log_level_t level, const char *file, int line,
                 const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
+
+/**
+ * @brief Send events to @p sink, or stop sending them (NULL).
+ *
+ * Call once, after logger_init(), which starts with events off; switching
+ * sinks while events are queued isn't supported. Only the writer thread
+ * writes to the sink.
+ *
+ * If a write or flush fails, events turn off and @p on_sink_error, if not
+ * NULL, is called once from the writer thread, outside the logger's lock,
+ * with the failure's errno (EPIPE once a pipe's reader has gone).
+ * For a pipe, ignore SIGPIPE first, or a closed reader kills the process
+ * before the handler runs. The caller keeps ownership of @p sink and must
+ * not close it before logger_shutdown().
+ *
+ * @return 0, or -1 if @p sink is set but the writer thread isn't running.
+ */
+int logger_events_enable(FILE *sink, void (*on_sink_error)(int err));
+
+/** @return 1 while a sink is set and hasn't failed, else 0. */
+int logger_events_enabled(void);
+
+/**
+ * @brief Queue one complete event line (without its newline).
+ *
+ * No-op while events are off. Never blocks on I/O. A line longer than
+ * LOG_LINE_MAX - 1 bytes, or one that finds the ring full, is dropped and
+ * counted. The count goes out as a "dropped" event just before the next
+ * event that is queued, or once the ring runs empty.
+ */
+void logger_emit_event(const char *line, size_t len);
 
 /* -------------------------------------------------------------------------
  * Convenience macros

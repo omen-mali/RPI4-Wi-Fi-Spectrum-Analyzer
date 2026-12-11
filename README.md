@@ -9,7 +9,7 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- wifi_scanner.c       Polls wpa_supplicant for scan data (SCHED_FIFO thread)
   |     |
-  |     +-- wpa_ctrl API   libwpactrl-2.11 (SCAN / SCAN_RESULTS commands)
+  |     +-- wpa_ctrl API   libwpactrl-2.11 (SCAN, SCAN_RESULTS, STATUS, SIGNAL_POLL)
   |
   +-- channel_analyzer.c   Scores channels, picks optimal (SCHED_RR thread)
   |     |
@@ -17,7 +17,9 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- thread_manager.c     POSIX thread creation with RT scheduling attributes
   |
-  +-- logger.c             Asynchronous ring-buffer logging (writer thread)
+  +-- events.c             JSON event lines for -j
+  |
+  +-- logger.c             Asynchronous ring buffer for logs and events (writer thread)
   |
   +-- config.h             All constants, data structures, tunables
 ```
@@ -155,12 +157,15 @@ sudo ~/bin/wifi-analyzer -i <iface>      # other interface
 | `-c <CC>` | `CA` (`WIFI_COUNTRY_DEFAULT` in `config.h`) | Regulatory domain: only channels legal there are recommended. Built-in tables: `CA`, `US`, `00` (world). Unknown codes fall back to `00`. |
 | `-p <ms>` | `10000` (`SCAN_PERIOD_MS`) | Fixed scan period, SCAN to SCAN (1000-600000). Scans start on an absolute CLOCK_MONOTONIC schedule, so scan duration doesn't affect the rate. A cycle that runs past its deadline skips the missed slot(s) and logs an overrun. |
 | `-T <ns>` | `0` (`WAKE_TOLERANCE_NS_DEFAULT`) | Wake timer for the schedule. `0`: `clock_nanosleep`, aligned to the 1 ms system tick (wakes up to ~1 ms late). `1`-`999999`: QNX high-resolution timer with that tolerance (measured 7-24 µs late with `-T 1000`). Needs root. The tick itself can't be changed at run time on QNX 8. |
+| `-j` | off | Also write JSON events to stdout, one object per line ([docs/JSON-OUTPUT.md](docs/JSON-OUTPUT.md)). Exits with an error if they can't be written. |
+| `-J` | off | As `-j`, but if JSON output fails or its reader goes away, logs a warning and keeps scanning without it. |
 
 Canada, for example, excludes 2.4 GHz channels 12-14 and 5 GHz channels 120-128 (weather radar).
 At startup the app reads wpa_supplicant's `country` and warns if it's unset or differs from `-c`.
 The radio's own regulatory domain comes only from `country=` in `/boot/wpa_supplicant.conf`.
 
-The application logs to stderr. Press `Ctrl+C` to stop.
+The application logs to stderr. Press `Ctrl+C` to stop. With `-j`, it also stops when the reader
+of its JSON output closes the pipe.
 
 ### Troubleshooting
 
@@ -177,9 +182,9 @@ The application logs to stderr. Press `Ctrl+C` to stop.
 
 ### Host unit tests
 
-The portable core (every source except `main.c`) also builds for Linux, where CTest runs it
-against a link-time fake of libwpactrl (`tests/fakes/`) that replays recorded `SCAN_RESULTS` replies
-and scan events from `tests/fixtures/`. Nothing needs the Pi or the QNX SDP.
+The sources also build for Linux, where CTest runs them against a link-time fake of libwpactrl
+(`tests/fakes/`) that replays recorded `SCAN_RESULTS` replies and scan events from `tests/fixtures/`.
+Nothing needs the Pi or the QNX SDP.
 
 ```bash
 scripts/host-test.sh                 # gcc, no sanitizer
@@ -250,6 +255,8 @@ Versions are `MAJOR.MINOR.PATCH` ([Semantic Versioning](https://semver.org/)). T
 what upgrading asks of you, and isn't necessarily indicative of how big the change was. What it protects:
 
 - the app's options, defaults, regulatory tables and log line format
+- the `-j` event format ([docs/JSON-OUTPUT.md](docs/JSON-OUTPUT.md), whose Changes section says
+  which changes are minor and which raise `schema`)
 - the documented scripts: their names, options, `local.env` keys and release asset names
 - what the target needs: QNX version, `/boot` settings, root abilities
 
@@ -289,13 +296,17 @@ against your own captures rather than assumed synthetic:
 # on the Pi:  wpa_cli -i bcm0 scan_results > scan.txt
 scripts/anonymize.py scan scan.txt tests/fixtures/scan/<name>.txt
 scripts/anonymize.py log  run.log  tests/fixtures/timing/<name>.txt
+# -j output, e.g. sudo ~/bin/wifi-analyzer -j 2>/dev/null > cap.jsonl
+scripts/anonymize.py jsonl cap.jsonl tests/fixtures/jsonl/<name>.jsonl
 ```
 
-BSSIDs and MACs become `02:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
-and the same input always gives the same output. In a log, SSIDs quoted inside event lines are
-replaced too: `ssid="..."`, `SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also
-after a word ending in `ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the
-result by eye before committing it.
+BSSIDs and MACs become `xx:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
+and the same input always gives the same output. Within one file, addresses keep their 16-address
+blocks, which the analyzer uses to find the connected router's networks, so a replayed `-j` capture
+gives the same analysis. In a log, SSIDs quoted inside event lines are replaced too: `ssid="..."`,
+`SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also after a word ending in
+`ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the result by eye before
+committing it.
 
 ## Project Structure
 
@@ -314,6 +325,7 @@ result by eye before committing it.
 ├── CHANGELOG.md                      Changes per release
 ├── docs/
 │   ├── DESIGN.md                     Why it's built this way
+│   ├── JSON-OUTPUT.md                The -j event format (the contract with UIs)
 │   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
@@ -334,8 +346,9 @@ result by eye before committing it.
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
+│   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
-│   ├── scan_parse.h                  SCAN_RESULTS parsing
+│   ├── scan_parse.h                  wpa_supplicant reply parsing, router matching
 │   ├── schedule.h                    Fixed-rate schedule maths
 │   ├── thread_manager.h              Thread lifecycle API
 │   └── logger.h                      Logging API
@@ -344,8 +357,9 @@ result by eye before committing it.
 │   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
+│   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
-│   ├── scan_parse.c                  SCAN_RESULTS rows -> scan entries
+│   ├── scan_parse.c                  Scan rows, STATUS and SIGNAL_POLL -> structs
 │   ├── schedule.c                    Next wake time and skipped slots
 │   ├── thread_manager.c              POSIX RT thread management
 │   └── logger.c                      Asynchronous ring-buffer logging

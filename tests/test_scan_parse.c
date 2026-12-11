@@ -43,7 +43,7 @@ static void test_parse_basic(void)
 {
     size_t n = parse_fixture("basic.txt", MAX_SCAN_RESULTS);
     CHECK_EQ_INT(n, 8);
-    CHECK_STR(results[0].bssid, "02:00:00:00:00:01");
+    CHECK_STR(results[0].bssid, "02:00:00:00:00:10");
     CHECK_STR(results[0].ssid, "net-01");
     CHECK_EQ_INT(results[0].freq_mhz, 2412);
     CHECK_EQ_INT(results[0].channel, 1);
@@ -112,19 +112,310 @@ static void test_parse_escaped_and_long_ssid(void)
     /* wpa_supplicant escapes tabs and non-ASCII bytes in the SSID column
        as text, those must stay one field. */
     size_t n = parse_fixture("escaped.txt", MAX_SCAN_RESULTS);
-    CHECK_EQ_INT(n, 4);
+    CHECK_EQ_INT(n, 5);
     CHECK_STR(results[0].ssid, "a\\tb");
     CHECK_STR(results[1].ssid, "\\xe2\\x9c\\x93");
     CHECK_EQ_INT(strlen(results[2].ssid), MAX_SSID_LEN - 1);
     CHECK_EQ_INT(results[2].ssid[0], 'L');
     CHECK_STR(results[3].bssid, "02:00:00:00:02:04");   /* next row still parses */
     CHECK_EQ_INT(results[3].freq_mhz, 5180);
+    CHECK_STR(results[4].ssid, "net\\\"q");             /* wpa_supplicant escapes '"' */
 }
 
 static void test_parse_max_results(void)
 {
     CHECK_EQ_INT(parse_fixture("basic.txt", 3), 3);
-    CHECK_STR(results[2].bssid, "02:00:00:00:00:03");
+    CHECK_STR(results[2].bssid, "02:00:00:00:00:30");
+}
+
+static void parse_status_fixture(const char *name, link_info_t *link)
+{
+    reply_t r;
+    load(&r, name);
+    memset(link, 0xA5, sizeof(*link));   /* catch fields the parser fails to clear */
+    scan_parse_status(r.text, link);
+}
+
+/** Parse the inline STATUS @p text into @p link (pre-filled with garbage). */
+static void parse_status_text(const char *text, link_info_t *link)
+{
+    reply_t r;
+    snprintf(r.text, sizeof(r.text), "%s", text);
+    memset(link, 0xA5, sizeof(*link));
+    scan_parse_status(r.text, link);
+}
+
+/** Parse one SCAN_RESULTS row whose SSID column is @p ssid; return its stored SSID. */
+static const char *parsed_row_ssid(const char *ssid)
+{
+    reply_t r;
+    snprintf(r.text, sizeof(r.text),
+             "bssid / frequency / signal level / flags / ssid\n"
+             "02:00:00:00:00:01\t2412\t-45\t[ESS]\t%s\n", ssid);
+    memset(results, 0xA5, sizeof(results));
+    CHECK_EQ_INT(scan_parse_results(r.text, results, MAX_SCAN_RESULTS), 1);
+    return results[0].ssid;
+}
+
+static void test_status_completed(void)
+{
+    link_info_t link;
+    parse_status_fixture("status-completed.txt", &link);
+    CHECK_EQ_INT(link.connected, 1);
+    CHECK_STR(link.bssid, "02:00:00:00:00:60");
+    CHECK_STR(link.ssid, "net-06");
+    CHECK_EQ_INT(link.freq_mhz, 2462);
+    CHECK_STR(link.wpa_state, "COMPLETED");
+    CHECK_EQ_INT(link.has_signal, 0);
+}
+
+static void test_status_scanning(void)
+{
+    link_info_t link;
+    parse_status_fixture("status-scanning.txt", &link);
+    CHECK_EQ_INT(link.connected, 0);
+    CHECK_STR(link.bssid, "");
+    CHECK_STR(link.wpa_state, "SCANNING");
+}
+
+static void test_status_fail_clears_everything(void)
+{
+    static const char *replies[] = { "FAIL\n", "UNKNOWN COMMAND\n" };
+    link_info_t zero;
+
+    memset(&zero, 0, sizeof(zero));
+    for (size_t i = 0; i < 2; i++) {
+        link_info_t link;
+        parse_status_fixture("status-completed.txt", &link);
+        link.has_signal = 1;
+        link.rssi_dbm = -65;
+        link.linkspeed_mbps = 72;
+        parse_status_text(replies[i], &link);
+        CHECK(memcmp(&link, &zero, sizeof(link)) == 0);
+    }
+}
+
+static void test_status_handshake_with_bssid_not_connected(void)
+{
+    link_info_t link;
+    parse_status_text("bssid=02:00:00:00:00:06\nfreq=2462\nwpa_state=4WAY_HANDSHAKE\n", &link);
+    CHECK_EQ_INT(link.connected, 0);
+    CHECK_STR(link.bssid, "02:00:00:00:00:06");
+    CHECK_STR(link.wpa_state, "4WAY_HANDSHAKE");
+}
+
+static void test_status_completed_without_bssid_not_connected(void)
+{
+    link_info_t link;
+    parse_status_text("freq=2462\nssid=net-06\nwpa_state=COMPLETED\n", &link);
+    CHECK_EQ_INT(link.connected, 0);
+}
+
+static void test_status_ssid_with_equals(void)
+{
+    link_info_t link;
+    parse_status_text("bssid=02:00:00:00:00:06\nssid=a=b\\x01\nwpa_state=COMPLETED\n", &link);
+    CHECK_STR(link.ssid, "a=b\\x01");
+    CHECK_EQ_INT(link.connected, 1);
+}
+
+static void test_status_long_values_truncate(void)
+{
+    char        text[256];
+    link_info_t link;
+
+    snprintf(text, sizeof(text),
+             "bssid=02:00:00:00:00:06:07:08\nssid=%s\nwpa_state=%s\n",
+             "0123456789012345678901234567890123456789012345678901234567890123",
+             "STATE_NAME_LONGER_THAN_THE_BUFFER");
+    parse_status_text(text, &link);
+    CHECK_EQ_INT(strlen(link.ssid), MAX_SSID_LEN - 1);
+    CHECK_EQ_INT(strlen(link.bssid), BSSID_STR_LEN - 1);
+    CHECK_EQ_INT(strlen(link.wpa_state), WPA_STATE_MAX - 1);
+}
+
+static void test_ssid_truncation_drops_partial_escape(void)
+{
+    link_info_t link;
+
+    /* 30 letters + "\x01": cut at 32 would leave "\x" */
+    CHECK_STR(parsed_row_ssid("abcdefghijklmnopqrstuvwxyzABCD\\x01"),
+              "abcdefghijklmnopqrstuvwxyzABCD");
+    /* 28 letters + "\x01" fits exactly */
+    CHECK_STR(parsed_row_ssid("abcdefghijklmnopqrstuvwxyzAB\\x01"),
+              "abcdefghijklmnopqrstuvwxyzAB\\x01");
+    /* 31 letters + an escaped backslash: only half of it fits */
+    CHECK_STR(parsed_row_ssid("abcdefghijklmnopqrstuvwxyzABCDE\\\\"),
+              "abcdefghijklmnopqrstuvwxyzABCDE");
+    /* 30 letters + an escaped backslash fits exactly */
+    CHECK_STR(parsed_row_ssid("abcdefghijklmnopqrstuvwxyzABCD\\\\"),
+              "abcdefghijklmnopqrstuvwxyzABCD\\\\");
+    parse_status_text("ssid=abcdefghijklmnopqrstuvwxyzABC\\x01\n", &link);
+    CHECK_STR(link.ssid, "abcdefghijklmnopqrstuvwxyzABC");
+}
+
+static void test_signal_poll(void)
+{
+    reply_t     r;
+    link_info_t link;
+    parse_status_fixture("status-completed.txt", &link);
+    link.freq_mhz = 5180;                    /* must survive FREQUENCY=2462 */
+    load(&r, "signal-poll.txt");
+    scan_parse_signal_poll(r.text, &link);
+    CHECK_EQ_INT(link.has_signal, 1);
+    CHECK_EQ_INT(link.rssi_dbm, -65);
+    CHECK_EQ_INT(link.linkspeed_mbps, 72);
+    CHECK_EQ_INT(link.connected, 1);
+    CHECK_STR(link.bssid, "02:00:00:00:00:60");
+    CHECK_STR(link.ssid, "net-06");
+    CHECK_STR(link.wpa_state, "COMPLETED");
+    CHECK_EQ_INT(link.freq_mhz, 5180);
+}
+
+static void test_signal_poll_fail_clears_signal(void)
+{
+    reply_t     r;
+    char        fail[] = "FAIL\n";
+    link_info_t link;
+    memset(&link, 0, sizeof(link));
+    load(&r, "signal-poll.txt");
+    scan_parse_signal_poll(r.text, &link);
+    CHECK_EQ_INT(link.has_signal, 1);
+    scan_parse_signal_poll(fail, &link);
+    CHECK_EQ_INT(link.has_signal, 0);
+}
+
+static void test_signal_poll_bad_numbers(void)
+{
+    static const char *bad[] = { "RSSI=abc\nLINKSPEED=x\n", "RSSI=99999\nLINKSPEED=99999999\n" };
+
+    for (size_t i = 0; i < 2; i++) {
+        char        text[64];
+        link_info_t link;
+        memset(&link, 0, sizeof(link));
+        snprintf(text, sizeof(text), "%s", bad[i]);
+        scan_parse_signal_poll(text, &link);
+        CHECK_EQ_INT(link.has_signal, 0);
+        CHECK_EQ_INT(link.linkspeed_mbps, 0);
+    }
+}
+
+static int has_flag(const scan_result_t *e, const link_info_t *link, unsigned flag)
+{
+    return (scan_router_flags(e, link) & flag) != 0;
+}
+
+static void test_same_radio(void)
+{
+    static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
+        { "02:00:00:00:00:06", 2462, 1 },   /* the connected AP */
+        { "02:00:00:00:00:06", 5180, 1 },   /* the same BSSID wherever it's seen */
+        { "06:00:00:00:00:06", 2462, 1 },   /* first octet differs */
+        { "02:00:00:00:00:07", 2462, 1 },   /* last octet differs */
+        { "06:00:00:00:00:07", 2462, 1 },   /* both */
+        { "02:00:00:11:22:06", 2462, 0 },   /* middle octets differ */
+        { "02:00:00:00:00:0f", 2462, 1 },   /* the last of its block of 16 */
+        { "02:00:00:00:00:16", 2462, 0 },   /* the next block: another radio */
+        { "02:00:00:00:01:06", 2462, 0 },   /* octet 5 differs */
+        { "02:00:00:00:00:07", 2437, 0 },   /* another frequency */
+        { "02:00:00:00:00", 2462, 0 },      /* malformed */
+        { "gg:00:00:00:00:07", 2462, 0 },   /* not hex */
+        { "02-00:00:00:00:07", 2462, 0 },   /* wrong separator */
+    };
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    link.connected = 1;
+    link.freq_mhz  = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:06");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&e, 0, sizeof(e));
+        snprintf(e.bssid, sizeof(e.bssid), "%s", cases[i].bssid);
+        e.freq_mhz = cases[i].freq;
+        TEST_RECORD_(has_flag(&e, &link, SCAN_SAME_RADIO) == cases[i].want,
+                     "case %zu: %s @ %u", i, cases[i].bssid, (unsigned)cases[i].freq);
+    }
+
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0A");
+    e.freq_mhz = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:0A:00:00:00:0b");    /* a guest, middle in caps */
+    snprintf(link.bssid, sizeof(link.bssid), "02:0a:00:00:00:0a");
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 1);
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+
+    e.freq_mhz = 0;
+    link.freq_mhz = 0;                 /* no frequency on either side: only the exact BSSID */
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0b");
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 0);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0a");
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 1);
+
+    link.connected = 0;
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 0);
+}
+
+static void test_same_router(void)
+{
+    static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
+        { "02:00:00:00:00:60", 2462, 1 },   /* the connected AP */
+        { "06:00:00:00:00:60", 2462, 1 },   /* a guest on its radio */
+        { "02:00:00:00:00:6c", 5765, 1 },   /* the router's 5 GHz radio, same block */
+        { "06:00:00:00:00:6c", 5180, 1 },   /* first and last octets differ, other band */
+        { "02:00:00:00:00:70", 5765, 0 },   /* the next block: another device */
+        { "02:00:00:00:00:61", 2437, 0 },   /* same band, another channel: another device */
+        { "02:00:00:11:22:60", 5765, 0 },   /* middle octets differ */
+        { "02:00:00:00:00", 5765, 0 },      /* malformed */
+    };
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    link.connected = 1;
+    link.freq_mhz  = 2462;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:60");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&e, 0, sizeof(e));
+        snprintf(e.bssid, sizeof(e.bssid), "%s", cases[i].bssid);
+        e.freq_mhz = cases[i].freq;
+        TEST_RECORD_(scan_is_same_router(&e, &link) == cases[i].want,
+                     "case %zu: %s @ %u", i, cases[i].bssid, (unsigned)cases[i].freq);
+    }
+
+    /* STATUS and the scan disagree on the channel (it just moved): the
+       connected BSSID is still the router, a same-band sibling is not. */
+    link.freq_mhz = 5180;
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:60");
+    e.freq_mhz = 5765;
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:6c");
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+
+    link.freq_mhz = 0;                 /* no frequency: no band to compare */
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+    link.freq_mhz = 2462;
+    link.connected = 0;
+    CHECK_EQ_INT(scan_is_same_router(&e, &link), 0);
+}
+
+static void test_connected_bssid(void)
+{
+    link_info_t link;
+    scan_result_t e;
+
+    memset(&link, 0, sizeof(link));
+    memset(&e, 0, sizeof(e));
+    link.connected = 1;
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:00:0a");
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0A");
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_OWN), 1);
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:00:0b");   /* a sibling isn't it */
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_OWN), 0);
+    snprintf(link.bssid, sizeof(link.bssid), "bad");
+    snprintf(e.bssid, sizeof(e.bssid), "bad");                 /* equal but not a MAC */
+    CHECK_EQ_INT(has_flag(&e, &link, SCAN_OWN), 0);
 }
 
 int main(void)
@@ -136,5 +427,19 @@ int main(void)
     RUN(test_parse_truncated_4096);
     RUN(test_parse_escaped_and_long_ssid);
     RUN(test_parse_max_results);
+    RUN(test_status_completed);
+    RUN(test_status_scanning);
+    RUN(test_status_fail_clears_everything);
+    RUN(test_status_handshake_with_bssid_not_connected);
+    RUN(test_status_completed_without_bssid_not_connected);
+    RUN(test_status_ssid_with_equals);
+    RUN(test_status_long_values_truncate);
+    RUN(test_ssid_truncation_drops_partial_escape);
+    RUN(test_signal_poll);
+    RUN(test_signal_poll_fail_clears_signal);
+    RUN(test_signal_poll_bad_numbers);
+    RUN(test_same_radio);
+    RUN(test_connected_bssid);
+    RUN(test_same_router);
     return test_finish();
 }

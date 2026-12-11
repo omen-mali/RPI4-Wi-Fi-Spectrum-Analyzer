@@ -1,0 +1,79 @@
+# JSON output (`-j`)
+
+With `-j`, the analyzer writes one JSON object per line to stdout, for UIs and scripts. Logs stay on
+stderr, unchanged. Without `-j`, stdout stays empty. `-j` stops the analyzer when its output fails or
+its reader goes away. `-J` logs a warning instead and keeps scanning, as if neither had been given.
+
+```bash
+sudo ~/bin/wifi-analyzer -j 2>analyzer.log | your-reader
+```
+
+Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
+
+## Guarantees
+
+- Each line is one complete, compact JSON object. One that wouldn't fit is dropped and counted, never
+  truncated. Only a write error can cut a line short, and then it's the last one.
+- Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
+  below.
+- `start` is the first line and `shutdown` the last. A startup that fails can give a `shutdown`
+  without a `start`. `shutdown` is missing when the process was killed or the output failed, and when
+  output had fallen so far behind that it was dropped too, so the stream ends with `dropped`.
+- A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
+  the same `cycle`. Only a `dropped` line can come between them. A cycle whose scan fails is a
+  single `scan_failed` line instead. `cycle` is the schedule slot, so it jumps over slots an
+  overrun skipped (reported by `overrun`) and, rarely, a scan the analyzer missed because the next
+  one arrived first.
+- An `overrun` comes just before the `scan` or `scan_failed` of the first cycle after it. An overrun
+  right before shutdown appears only in the log.
+- Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event
+  goes out just before the next event that does get through. A `dropped` line inside a cycle
+  means that cycle may be incomplete (the lost event could also be an `overrun`). One at the end of
+  the stream reports losses that nothing followed.
+- If the reader goes away, `-j` shuts down cleanly at its next write, with exit status 0. Every cycle
+  writes something once its scan completes or fails. That's usually within a period, but a slow scan
+  takes longer: when its results event never comes, it fails 30 s after the scan request was accepted.
+- Any other write error (a full disk, say) also stops `-j`, with a failure status, even when only the
+  lines written during shutdown are lost.
+- With `-J`, both cases end the JSON output for the rest of the run. Scanning and logging go on, and
+  the exit status is the one a run without JSON would give. Use `-j` when the reader owns the
+  analyzer.
+
+## Events
+
+∅ marks a value that can be `null`.
+
+| type | keys |
+| --- | --- |
+| `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns` |
+| `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of wpa_supplicant's 4096-byte cap, so the AP list is probably cut short) |
+| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on the same radio, such as a guest network: the same frequency, and a BSSID that may differ in its first octet and within the last octet's block of 16. A heuristic, so a separate same-vendor AP in that block would match too), `same_router` (bool: `same_radio`, or a BSSID in the same block on the other band, the router's other radio) |
+| `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading. The QNX Broadcom driver lacks `SIGNAL_POLL`: when the scan lists the connected AP, its `ap` line (`own: true`) gives the signal in `dbm`. |
+| `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
+| `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (the number of `ap` lines with `same_router: true`) |
+| `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`). |
+| `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
+| `dropped` | `count` (events lost) |
+| `shutdown` | `exit_code` |
+
+Numbers without a type above are integers. `channel` lists only the channels the regulatory
+domain allows. `aps` and `score` leave out every `same_router` AP, so the scores rate each channel
+for the connected router's radio in that band, given its neighbours.
+
+`ssid` is wpa_supplicant's escaped text, JSON-escaped on top. It writes a byte it can't print as
+`\xNN`, and `\\`, `\"`, `\e`, `\n`, `\r` and `\t` as two characters, so `\xNN` in the text arrives as
+`\\xNN` in the JSON string. An SSID is cut at 32 characters, but never in the middle of an escape.
+
+## Privacy
+
+The stream carries real SSIDs and BSSIDs, and a BSSID can be geolocated. Anything that displays or
+records it must mask them: the UI always hides BSSIDs and hides SSIDs by default. Run captures
+through `scripts/anonymize.py jsonl` before committing them.
+
+## Changes
+
+The format follows the README's [Versioning](../README.md#versioning) rules. Adding a key at the
+end of an event, or a new event type, keeps `schema` 1 and is a minor change, so consumers must
+ignore keys and types they don't know. Removing, renaming, reordering or retyping a key, removing
+or renaming an event type, changing the order of events in a cycle, or changing what a value
+means raises `schema` and is a major change.

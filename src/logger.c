@@ -10,12 +10,12 @@
  *      count the message as dropped. Never block waiting for space.
  *
  * Writer side (one thread, SCHED_RR at LOGGER_WRITER_PRIORITY):
- *   Copy one slot out under the mutex, release it, then fwrite() to stderr.
- *   Flush when the ring runs empty, so I/O (e.g. a log file on the SD card)
- *   never happens under the lock or on a producer's thread.
+ *   All I/O, to stderr or the event sink, happens here and outside the
+ *   mutex, so a slow sink (e.g. a log file on the SD card) never holds up a
+ *   producer. Output is flushed when the ring runs empty.
  *
- * If the writer thread can't be started, the logger falls back to
- * synchronous output (format + write under the mutex).
+ * If the writer thread can't be started, logs fall back to synchronous
+ * output (format + write under the mutex) and events stay off.
  *
  * Best practices followed:
  *   - No dynamic allocation; the ring is static.
@@ -27,6 +27,7 @@
 
 #include "logger.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -46,12 +47,22 @@ static pthread_mutex_t log_mutex;
 static pthread_cond_t  log_cond;
 static int             initialized = 0;
 
+enum { STREAM_LOG = 0, STREAM_EVENT = 1 };
+
 /* Ring: slots [tail, head) are pending; head - tail <= LOG_RING_ENTRIES. */
 static char            ring[LOG_RING_ENTRIES][LOG_LINE_MAX];
 static size_t          ring_len[LOG_RING_ENTRIES];
+static unsigned char   ring_stream[LOG_RING_ENTRIES];
+/* Events lost just before this event slot: reported ahead of it, so a gap
+   shows inside the cycle it damaged. */
+static unsigned long   ring_drops_before[LOG_RING_ENTRIES];
 static unsigned long   head;
 static unsigned long   tail;
-static unsigned long   dropped;
+static unsigned long   dropped;          /* log lines */
+static unsigned long   events_dropped;   /* not yet attached to a slot */
+
+static FILE           *events_sink;      /* NULL: events off */
+static void          (*events_on_error)(int err);
 
 static pthread_t       writer_thread;
 static int             writer_running = 0;   /* 0 => synchronous fallback */
@@ -68,6 +79,83 @@ static const char *level_names[] = {
 };
 
 /* =========================================================================
+ * Event Sink Errors
+ * ========================================================================= */
+
+/**
+ * @brief Turn events off after a failed write to @p sink (lock not held).
+ *
+ * Calls the error handler once, outside the lock. A sink that was replaced
+ * or turned off meanwhile is left alone.
+ */
+static void sink_failed(FILE *sink, int err)
+{
+    void (*handler)(int) = NULL;
+
+    pthread_mutex_lock(&log_mutex);
+    if (events_sink == sink) {
+        events_sink = NULL;
+        handler = events_on_error;
+    }
+    pthread_mutex_unlock(&log_mutex);
+
+    if (handler) {
+        handler(err);
+    }
+}
+
+/** Caller must not hold log_mutex. @return 0, or -1 after a failure. */
+static int sink_write(FILE *sink, const char *buf, size_t len)
+{
+    if (fwrite(buf, 1, len, sink) != len || ferror(sink)) {
+        sink_failed(sink, errno);
+        return -1;
+    }
+    return 0;
+}
+
+/** Caller must not hold log_mutex. */
+static void sink_flush(FILE *sink)
+{
+    if (fflush(sink) != 0 || ferror(sink)) {
+        sink_failed(sink, errno);
+    }
+}
+
+/**
+ * @brief Queue @p len bytes as one slot (log_mutex held).
+ *
+ * An event gets its newline here; a log line already has one.
+ * @return 0, or -1 if the ring is full.
+ */
+static int ring_push(int stream, const char *buf, size_t len,
+                     unsigned long drops_before)
+{
+    unsigned long slot;
+
+    if (head - tail >= LOG_RING_ENTRIES) {
+        return -1;
+    }
+    slot = head & (LOG_RING_ENTRIES - 1);
+    memcpy(ring[slot], buf, len);
+    if (stream == STREAM_EVENT) {
+        ring[slot][len++] = '\n';
+    }
+    ring_len[slot] = len;
+    ring_stream[slot] = (unsigned char)stream;
+    ring_drops_before[slot] = drops_before;
+    head++;
+    return 0;
+}
+
+static size_t format_dropped(char *buf, size_t size, unsigned long lost)
+{
+    int n = snprintf(buf, size, "{\"schema\":%d,\"type\":\"dropped\",\"count\":%lu}\n",
+                     EVENTS_SCHEMA, lost);
+    return (n < 0) ? 0 : ((size_t)n < size ? (size_t)n : size - 1);
+}
+
+/* =========================================================================
  * Writer Thread
  * ========================================================================= */
 
@@ -76,24 +164,42 @@ static void *writer_main(void *arg)
     char          line[LOG_LINE_MAX];
     size_t        len;
     unsigned long lost;
+    FILE         *sink;
 
     (void)arg;
 
     pthread_mutex_lock(&log_mutex);
     for (;;) {
-        while (head == tail && dropped == 0 && !stop_requested) {
+        while (head == tail && dropped == 0 && events_dropped == 0 &&
+               !stop_requested) {
             pthread_cond_wait(&log_cond, &log_mutex);
         }
 
         if (head != tail) {
             unsigned long slot = tail & (LOG_RING_ENTRIES - 1);
+            int           event = ring_stream[slot] == STREAM_EVENT;
 
+            lost = event ? ring_drops_before[slot] : 0;
             len = ring_len[slot];
             memcpy(line, ring[slot], len);
             tail++;
+            sink = events_sink;
 
             pthread_mutex_unlock(&log_mutex);
-            fwrite(line, 1, len, stderr);
+            if (!event) {
+                fwrite(line, 1, len, stderr);
+            } else if (sink) {
+                char   note[96];
+                size_t note_len = 0;
+
+                if (lost != 0) {
+                    note_len = format_dropped(note, sizeof(note), lost);
+                }
+                /* Never send a line whose drop note didn't go out. */
+                if (lost == 0 || sink_write(sink, note, note_len) == 0) {
+                    (void)sink_write(sink, line, len);
+                }
+            }
             pthread_mutex_lock(&log_mutex);
         } else if (dropped != 0) {
             lost = dropped;
@@ -102,14 +208,29 @@ static void *writer_main(void *arg)
             pthread_mutex_unlock(&log_mutex);
             fprintf(stderr, "[logger] %lu message(s) dropped: ring full\n", lost);
             pthread_mutex_lock(&log_mutex);
+        } else if (events_dropped != 0) {
+            lost = events_dropped;
+            events_dropped = 0;
+            sink = events_sink;
+
+            pthread_mutex_unlock(&log_mutex);
+            if (sink) {
+                len = format_dropped(line, sizeof(line), lost);
+                (void)sink_write(sink, line, len);
+            }
+            pthread_mutex_lock(&log_mutex);
         } else if (stop_requested) {
             break;                          /* drained and asked to stop */
         }
 
         if (head == tail) {
             /* Batch boundary: flush outside the lock. */
+            sink = events_sink;
             pthread_mutex_unlock(&log_mutex);
             fflush(stderr);
+            if (sink) {
+                sink_flush(sink);
+            }
             pthread_mutex_lock(&log_mutex);
         }
     }
@@ -200,8 +321,12 @@ int logger_init(void)
      */
     memset(ring, 0, sizeof(ring));
     memset(ring_len, 0, sizeof(ring_len));
+    memset(ring_stream, 0, sizeof(ring_stream));
+    memset(ring_drops_before, 0, sizeof(ring_drops_before));
 
-    head = tail = dropped = 0;
+    head = tail = dropped = events_dropped = 0;
+    events_sink = NULL;
+    events_on_error = NULL;
     stop_requested = 0;
     initialized = 1;
 
@@ -233,6 +358,8 @@ void logger_shutdown(void)
     }
 
     initialized = 0;
+    events_sink = NULL;
+    events_on_error = NULL;
     pthread_cond_destroy(&log_cond);
     pthread_mutex_destroy(&log_mutex);
 }
@@ -316,16 +443,63 @@ void logger_log(log_level_t level, const char *file, int line,
         /* Synchronous fallback. */
         fwrite(buf, 1, len, stderr);
         fflush(stderr);
-    } else if (head - tail < LOG_RING_ENTRIES) {
-        unsigned long slot = head & (LOG_RING_ENTRIES - 1);
-
-        memcpy(ring[slot], buf, len);
-        ring_len[slot] = len;
-        head++;
-        pthread_cond_signal(&log_cond);
+    } else if (pthread_equal(pthread_self(), writer_thread)) {
+        /* A sink-error handler's line. Queued, it could find the ring full,
+           and this thread already does all stderr output. */
+        pthread_mutex_unlock(&log_mutex);
+        fwrite(buf, 1, len, stderr);
+        return;
     } else {
-        dropped++;
+        if (ring_push(STREAM_LOG, buf, len, 0) != 0) {
+            dropped++;
+        }
         pthread_cond_signal(&log_cond);
     }
+    pthread_mutex_unlock(&log_mutex);
+}
+
+int logger_events_enable(FILE *sink, void (*on_sink_error)(int err))
+{
+    if (!initialized || (sink && !writer_running)) {
+        return sink ? -1 : 0;
+    }
+    pthread_mutex_lock(&log_mutex);
+    events_sink = sink;
+    events_on_error = sink ? on_sink_error : NULL;
+    pthread_mutex_unlock(&log_mutex);
+    return 0;
+}
+
+int logger_events_enabled(void)
+{
+    int on;
+
+    if (!initialized) {
+        return 0;
+    }
+    pthread_mutex_lock(&log_mutex);
+    on = events_sink != NULL;
+    pthread_mutex_unlock(&log_mutex);
+    return on;
+}
+
+void logger_emit_event(const char *line, size_t len)
+{
+    if (!initialized) {
+        return;
+    }
+
+    pthread_mutex_lock(&log_mutex);
+    if (!events_sink) {
+        pthread_mutex_unlock(&log_mutex);
+        return;
+    }
+    if (len > LOG_LINE_MAX - 1 ||
+        ring_push(STREAM_EVENT, line, len, events_dropped) != 0) {
+        events_dropped++;
+    } else {
+        events_dropped = 0;
+    }
+    pthread_cond_signal(&log_cond);
     pthread_mutex_unlock(&log_mutex);
 }

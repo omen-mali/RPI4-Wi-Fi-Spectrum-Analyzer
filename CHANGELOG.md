@@ -8,6 +8,27 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Added
+- `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
+  `scan_failed` event with the reason when a cycle gets no results, and `-J` does the same but
+  warns and keeps scanning without JSON if that output fails.
+- `scripts/anonymize.py jsonl` anonymizes `-j` captures. Every mode now keeps which addresses
+  share a 16-address block, so anonymized captures still show which networks share a router.
+
+### Changed
+- **Breaking:** The AP the Pi is connected to, and networks that appear to share its router
+  (a guest network on its radio, the router's radio on the other band), no longer count as
+  interference, on their channel or in the 2.4 GHz overlap penalty. Each band's recommended
+  channel, and the AP counts and scores in the log, now rate channels for the router's radio in
+  that band, so the same scan can recommend a different channel. No setup changes are needed.
+
+### Fixed
+- The analyzer stops on SIGINT and SIGTERM even when started with them ignored, as a shell script's
+  background job is, so `slay -s SIGINT` works on a backgrounded run.
+- A failed monitor re-attach no longer crashes the next scan cycle.
+- A refused `SCAN_RESULTS` request counts as a failed scan, not as a scan that found no APs.
+- After a request times out, its late reply is no longer read as the answer to the next request.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed

@@ -15,11 +15,16 @@
 void fake_wpa_reset(void);
 
 /**
+ * A request on a NULL or closed connection fails with -1.
+ *
  * Reply to the exact command @p cmd with rc (0, -1 or -2) and @p reply,
  * on every call until fake_wpa_reset(). Unscripted commands get rc 0 and
  * "UNKNOWN COMMAND\n".
  */
 void fake_wpa_set_reply(const char *cmd, int rc, const char *reply);
+
+/** Delay every reply to @p cmd by @p ms (0: none), outside the fake's lock. */
+void fake_wpa_set_delay(const char *cmd, int ms);
 
 /** As fake_wpa_set_reply(cmd, 0, <contents of FIXTURE_DIR/scan/name>). */
 void fake_wpa_set_reply_file(const char *cmd, const char *fixture_name);

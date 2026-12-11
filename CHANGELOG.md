@@ -12,6 +12,8 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 - `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
   `scan_failed` event with the reason when a cycle gets no results, and `-J` does the same but
   keeps scanning if JSON output can't be enabled.
+- `scripts/anonymize.py jsonl` anonymizes `-j` captures. Every mode now keeps which addresses
+  share a 16-address block, so anonymized captures still show which networks share a router.
 
 ### Changed
 - **Breaking:** The AP the Pi is connected to, and networks that appear to share its router

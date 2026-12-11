@@ -292,13 +292,17 @@ against your own captures rather than assumed synthetic:
 # on the Pi:  wpa_cli -i bcm0 scan_results > scan.txt
 scripts/anonymize.py scan scan.txt tests/fixtures/scan/<name>.txt
 scripts/anonymize.py log  run.log  tests/fixtures/timing/<name>.txt
+# -j output, e.g. sudo ~/bin/wifi-analyzer -j 2>/dev/null > cap.jsonl
+scripts/anonymize.py jsonl cap.jsonl tests/fixtures/jsonl/<name>.jsonl
 ```
 
-BSSIDs and MACs become `02:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
-and the same input always gives the same output. In a log, SSIDs quoted inside event lines are
-replaced too: `ssid="..."`, `SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also
-after a word ending in `ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the
-result by eye before committing it.
+BSSIDs and MACs become `xx:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
+and the same input always gives the same output. Within one file, addresses keep their 16-address
+blocks, which the analyzer uses to find the connected router's networks, so a replayed `-j` capture
+gives the same analysis. In a log, SSIDs quoted inside event lines are replaced too: `ssid="..."`,
+`SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also after a word ending in
+`ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the result by eye before
+committing it.
 
 ## Project Structure
 

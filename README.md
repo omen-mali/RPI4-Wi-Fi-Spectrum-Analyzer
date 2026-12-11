@@ -156,7 +156,7 @@ sudo ~/bin/wifi-analyzer -i <iface>      # other interface
 | `-i <iface>` | `bcm0` | Interface whose socket `/var/run/wpa_supplicant/<iface>` is used |
 | `-c <CC>` | `CA` (`WIFI_COUNTRY_DEFAULT` in `config.h`) | Regulatory domain: only channels legal there are recommended. Built-in tables: `CA`, `US`, `00` (world). Unknown codes fall back to `00`. |
 | `-p <ms>` | `10000` (`SCAN_PERIOD_MS`) | Fixed scan period, SCAN to SCAN (1000-600000). Scans start on an absolute CLOCK_MONOTONIC schedule, so scan duration doesn't affect the rate. A cycle that runs past its deadline skips the missed slot(s) and logs an overrun. |
-| `-T <ns>` | `0` (`WAKE_TOLERANCE_NS_DEFAULT`) | Wake timer for the schedule. `0`: `clock_nanosleep`, aligned to the 1 ms system tick (wakes up to ~1 ms late). `1`-`999999`: QNX high-resolution timer with that tolerance (measured 5-11 µs late with `-T 1000`). Needs root. The tick itself can't be changed at run time on QNX 8. |
+| `-T <ns>` | `0` (`WAKE_TOLERANCE_NS_DEFAULT`) | Wake timer for the schedule. `0`: `clock_nanosleep`, aligned to the 1 ms system tick (wakes up to ~1 ms late). `1`-`999999`: QNX high-resolution timer with that tolerance (measured 7-24 µs late with `-T 1000`). Needs root. The tick itself can't be changed at run time on QNX 8. |
 | `-j` | off | Also write JSON events to stdout, one object per line ([docs/JSON-OUTPUT.md](docs/JSON-OUTPUT.md)). Exits with an error if they can't be written. |
 | `-J` | off | As `-j`, but if JSON output fails or its reader goes away, logs a warning and keeps scanning without it. |
 
@@ -175,7 +175,7 @@ of its JSON output closes the pipe.
 | `wpa_ctrl_open(...) failed ... Permission denied` | Not running as root. |
 | `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | Too many APs nearby; wpa_supplicant truncates `SCAN_RESULTS` at about 50-60 entries. |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
-| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 5 s (longer without `country=`), so keep the period well above that. |
+| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
 
 ## Testing and CI
@@ -213,6 +213,8 @@ builds in `build/host-<cc>-<san>/`.
 
 `codeql.yml` runs CodeQL on pull requests into `main` and weekly, and Dependabot keeps the
 SHA-pinned actions current.
+`sync-dev.yml` moves `dev` to `main` after every push to `main` when `dev` has no changes that
+`main` lacks, including after `dev` was squash-merged. Otherwise it leaves `dev` alone with a warning.
 
 ### QNX build and Pi smoke run (`ci-local.sh`)
 

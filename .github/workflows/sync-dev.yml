@@ -1,0 +1,43 @@
+# Moves dev to main after every push to main, when that loses nothing: dev
+# is behind main, or every change on dev is already in main (e.g. dev was
+# squash-merged). If dev has changes main lacks, it's left alone.
+name: sync-dev
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-dev
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # Credentials stay in the checkout: the push below needs them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Sync dev
+        run: |
+          main=$(git rev-parse origin/main)
+          dev=$(git rev-parse origin/dev)
+          if git merge-base --is-ancestor "$main" "$dev"; then
+            echo "dev already contains main"
+          elif git merge-base --is-ancestor "$dev" "$main"; then
+            git push origin "$main:refs/heads/dev"
+          elif tree=$(git merge-tree --write-tree "$main" "$dev") &&
+               [ "$tree" = "$(git rev-parse "$main^{tree}")" ]; then
+            # The lease refuses the push if dev moved since it was checked.
+            git push --force-with-lease="refs/heads/dev:$dev" origin "$main:refs/heads/dev"
+          else
+            echo "::warning::dev has changes main lacks, so it was left alone"
+          fi

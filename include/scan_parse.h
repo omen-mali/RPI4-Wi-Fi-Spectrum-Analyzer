@@ -74,8 +74,7 @@ enum {
  */
 unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link);
 
-int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link);
-int scan_is_same_radio(const scan_result_t *e, const link_info_t *link);
+/** Whether scan_router_flags() has SCAN_SAME_ROUTER. */
 int scan_is_same_router(const scan_result_t *e, const link_info_t *link);
 
 #endif /* WIFI_SPECTRUM_SCAN_PARSE_H */

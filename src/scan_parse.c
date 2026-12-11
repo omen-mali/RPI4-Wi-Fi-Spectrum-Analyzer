@@ -339,16 +339,6 @@ unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link)
                ? SCAN_SAME_ROUTER : 0;
 }
 
-int scan_is_connected_bssid(const scan_result_t *e, const link_info_t *link)
-{
-    return (scan_router_flags(e, link) & SCAN_OWN) != 0;
-}
-
-int scan_is_same_radio(const scan_result_t *e, const link_info_t *link)
-{
-    return (scan_router_flags(e, link) & SCAN_SAME_RADIO) != 0;
-}
-
 int scan_is_same_router(const scan_result_t *e, const link_info_t *link)
 {
     return (scan_router_flags(e, link) & SCAN_SAME_ROUTER) != 0;

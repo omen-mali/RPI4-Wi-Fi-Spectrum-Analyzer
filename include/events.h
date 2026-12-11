@@ -29,13 +29,15 @@ void events_start(const char *iface, const char *country,
                   const char *radio_country, uint32_t period_ms,
                   uint32_t wake_tolerance_ns);
 
-/** One cycle: scan, an ap per entry, link, a channel per channel, analysis. */
-void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result);
+/**
+ * One cycle: scan, an ap per entry, link, a channel per channel, analysis.
+ * An overrun comes first if @p skipped slots aren't reported yet (0: none).
+ */
+void events_cycle(const scan_buffer_t *scan, uint32_t skipped,
+                  const analysis_result_t *result);
 
-/** A cycle with no results: its pending overrun, then scan_failed with scan->failure. */
-void events_scan_failed(const scan_buffer_t *scan);
-
-void events_overrun(uint32_t skipped, uint64_t total);
+/** A cycle with no results: its overrun, as above, then scan_failed. */
+void events_scan_failed(const scan_buffer_t *scan, uint32_t skipped);
 
 void events_shutdown(int exit_code);
 

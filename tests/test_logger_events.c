@@ -452,12 +452,9 @@ static void test_events_failed_note_skips_its_line(void)
     static char big[LOG_LINE_MAX + 1];
     FILE *sink;
 
-#ifdef __APPLE__
-    sink = funopen(NULL, NULL, (int (*)(void *, const char *, int))cookie_write, NULL, NULL);
-#else
     cookie_io_functions_t io = { NULL, cookie_write, NULL, NULL };
+
     sink = fopencookie(NULL, "w", io);
-#endif
     if (!sink) {
         CHECK(sink != NULL);
         return;

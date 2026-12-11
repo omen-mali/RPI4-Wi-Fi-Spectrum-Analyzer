@@ -330,13 +330,12 @@ typedef struct {
 static arig_t arig;
 
 /** Mimic a scanner publish. @p failure NULL: a scan with results. */
-static void arig_publish(uint64_t ts, uint64_t cycle, uint32_t skipped, uint64_t overruns,
+static void arig_publish(uint64_t ts, uint64_t cycle, uint64_t overruns,
                          const char *failure)
 {
     pthread_mutex_lock(&arig.mutex);
     arig.buf.timestamp_ns = ts;
     arig.buf.cycle        = cycle;
-    arig.buf.skipped      = skipped;
     arig.buf.overruns     = overruns;
     arig.buf.failure      = failure;
     pthread_cond_signal(&arig.cond);
@@ -450,17 +449,17 @@ static void test_missed_publish_keeps_its_overruns(void)
     if (arig_start() != 0) {
         return;
     }
-    arig_publish(1000000, 0, 0, 0, NULL);
+    arig_publish(1000000, 0, 0, NULL);
     out = arig_wait_type("analysis", 1);
     CHECK(out != NULL);
 
     /* Two publishes before the analyzer wakes: slot 2 (one skip) is
-       overwritten by slot 4 (another), so its skipped count is lost. */
+       overwritten by slot 4 (another), so the analyzer never sees it. */
     pthread_mutex_lock(&arig.mutex);
     arig.buf.timestamp_ns = 2000000;
-    arig.buf.cycle = 2, arig.buf.skipped = 1, arig.buf.overruns = 1;
+    arig.buf.cycle = 2, arig.buf.overruns = 1;
     arig.buf.timestamp_ns = 3000000;
-    arig.buf.cycle = 4, arig.buf.skipped = 1, arig.buf.overruns = 2;
+    arig.buf.cycle = 4, arig.buf.overruns = 2;
     pthread_cond_signal(&arig.cond);
     pthread_mutex_unlock(&arig.mutex);
     out = arig_wait_type("analysis", 2);
@@ -472,7 +471,7 @@ static void test_missed_publish_keeps_its_overruns(void)
     }
 
     /* A later increase reports the difference, not the total. */
-    arig_publish(4000000, 7, 2, 4, NULL);
+    arig_publish(4000000, 7, 4, NULL);
     out = arig_wait_type("analysis", 3);
     CHECK(out != NULL);
     if (out) {
@@ -497,13 +496,12 @@ static void test_failed_cycle_emits_scan_failed(void)
         return;
     }
     add_ap(&arig.buf, 6, 2437, -40, BAND_2_4_GHZ);   /* so the analysis isn't empty */
-    arig_publish(1000000, 0, 0, 0, NULL);
+    arig_publish(1000000, 0, 0, NULL);
     CHECK(arig_wait_type("analysis", 1) != NULL);
     CHECK_EQ_INT(channel_analyzer_get_results(arig.analyzer, &before), 0);
 
-    /* Slot 4 fails, after a publish the analyzer missed: three skips in all,
-       though this publish only carries its own one. */
-    arig_publish(2000000, 4, 1, 3, "SCAN_RESULTS failed");
+    /* Slot 4 fails, after a publish the analyzer missed: three skips in all. */
+    arig_publish(2000000, 4, 3, "SCAN_RESULTS failed");
     out = arig_wait_type("scan_failed", 1);
     CHECK(out != NULL);
     if (out) {
@@ -516,7 +514,7 @@ static void test_failed_cycle_emits_scan_failed(void)
     CHECK_EQ_INT(after.best_channel_2_4ghz, before.best_channel_2_4ghz);
     CHECK_NEAR(after.best_score_2_4ghz, before.best_score_2_4ghz, 1e-6);
 
-    arig_publish(3000000, 5, 0, 3, NULL);
+    arig_publish(3000000, 5, 3, NULL);
     out = arig_wait_type("analysis", 2);
     CHECK(out != NULL);
     if (out) {

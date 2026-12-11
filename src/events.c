@@ -215,16 +215,23 @@ static void emit_analysis(const scan_buffer_t *scan, const analysis_result_t *r,
          json_str(bs, scan->link.connected ? scan->link.bssid : NULL), excluded);
 }
 
-void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
+static void emit_overrun(uint32_t skipped, uint64_t total)
+{
+    if (skipped > 0) {
+        emit("overrun", ",\"skipped\":%u,\"total\":%llu}", skipped,
+             (unsigned long long)total);
+    }
+}
+
+void events_cycle(const scan_buffer_t *scan, uint32_t skipped,
+                  const analysis_result_t *result)
 {
     unsigned long long cycle = (unsigned long long)scan->cycle;
 
     if (!logger_events_enabled()) {
         return;
     }
-    if (scan->skipped > 0) {
-        events_overrun(scan->skipped, scan->overruns);
-    }
+    emit_overrun(skipped, scan->overruns);
     emit("scan", ",\"cycle\":%llu,\"mono_ms\":%llu,\"scan_ms\":%u,"
          "\"ap_count\":%zu,\"truncated\":%s}",
          cycle, (unsigned long long)(scan->timestamp_ns / 1000000ULL),
@@ -236,15 +243,6 @@ void events_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
     emit_analysis(scan, result, cycle, excluded);
 }
 
-void events_overrun(uint32_t skipped, uint64_t total)
-{
-    if (!logger_events_enabled()) {
-        return;
-    }
-    emit("overrun", ",\"skipped\":%u,\"total\":%llu}", skipped,
-         (unsigned long long)total);
-}
-
 void events_shutdown(int exit_code)
 {
     if (!logger_events_enabled()) {
@@ -253,16 +251,14 @@ void events_shutdown(int exit_code)
     emit("shutdown", ",\"exit_code\":%d}", exit_code);
 }
 
-void events_scan_failed(const scan_buffer_t *scan)
+void events_scan_failed(const scan_buffer_t *scan, uint32_t skipped)
 {
     char rs[JSON_STR_MAX];
 
     if (!logger_events_enabled()) {
         return;
     }
-    if (scan->skipped > 0) {
-        events_overrun(scan->skipped, scan->overruns);
-    }
+    emit_overrun(skipped, scan->overruns);
     emit("scan_failed", ",\"cycle\":%llu,\"reason\":%s}",
          (unsigned long long)scan->cycle, json_str(rs, scan->failure ? scan->failure : ""));
 }

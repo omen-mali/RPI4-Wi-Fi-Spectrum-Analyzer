@@ -80,7 +80,8 @@ static void check_golden(const char *out, const char *name)
 }
 
 /** The text events_cycle() writes to a fresh sink. */
-static const char *run_cycle(const scan_buffer_t *scan, const analysis_result_t *result)
+static const char *run_cycle(const scan_buffer_t *scan, uint32_t skipped,
+                             const analysis_result_t *result)
 {
     static char out[sizeof(text_)];
     FILE       *sink = tmpfile();
@@ -92,7 +93,7 @@ static const char *run_cycle(const scan_buffer_t *scan, const analysis_result_t 
     }
     log_capture_begin();
     CHECK_EQ_INT(logger_events_enable(sink, NULL), 0);
-    events_cycle(scan, result);
+    events_cycle(scan, skipped, result);
     (void)log_capture_end();
     snprintf(out, sizeof(out), "%s", slurp(NULL, sink));
     fclose(sink);
@@ -120,7 +121,7 @@ static const char *cycle_output(const char *scan_name, int with_link)
         scan_parse_signal_poll(buf, &scan.link);
     }
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
-    return run_cycle(&scan, &result);
+    return run_cycle(&scan, 0, &result);
 }
 
 /** Append one AP to @p s. */
@@ -187,7 +188,7 @@ static void test_start_line(void)
     fclose(sink);
 }
 
-static void test_overrun_and_shutdown_lines(void)
+static void test_shutdown_line(void)
 {
     FILE *sink = tmpfile();
 
@@ -197,13 +198,10 @@ static void test_overrun_and_shutdown_lines(void)
     }
     log_capture_begin();
     logger_events_enable(sink, NULL);
-    events_overrun(2, 7);
     events_shutdown(1);
     (void)log_capture_end();
 
-    CHECK_STR(slurp(NULL, sink),
-              "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":7}\n"
-              "{\"schema\":1,\"type\":\"shutdown\",\"exit_code\":1}\n");
+    CHECK_STR(slurp(NULL, sink), "{\"schema\":1,\"type\":\"shutdown\",\"exit_code\":1}\n");
     fclose(sink);
 }
 
@@ -229,7 +227,7 @@ static void test_own_is_case_insensitive(void)
     snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:0A");
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
 
-    const char *out = run_cycle(&scan, &result);
+    const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"bssid\":\"02:00:00:00:00:0a\",\"ssid\":\"net-01\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-65,\"own\":true,"
                       "\"same_radio\":true,\"same_router\":true}") != NULL);
@@ -267,7 +265,7 @@ static void test_edge_cycle_matches_golden(void)
     result.best_channel_2_4ghz = 6;
     result.best_score_2_4ghz   = -12.3f;
 
-    const char *out = run_cycle(&scan, &result);
+    const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"freq\":null,\"rssi\":null,\"linkspeed\":null}") != NULL);
     CHECK(strstr(out, "\"best_5_ch\":null,\"best_5_score\":null") != NULL);
     check_golden(out, "edge-cycle.jsonl");
@@ -287,7 +285,7 @@ static void test_guest_is_same_radio_not_own(void)
     snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:06");
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
 
-    const char *out = run_cycle(&scan, &result);
+    const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"bssid\":\"06:00:00:00:00:06\",\"ssid\":\"net-02\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-66,\"own\":false,"
                       "\"same_radio\":true,\"same_router\":true}") != NULL);
@@ -310,7 +308,7 @@ static void test_router_other_band_is_same_router(void)
     snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:60");
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
 
-    const char *out = run_cycle(&scan, &result);
+    const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"dbm\":-42,\"own\":true,\"same_radio\":true,\"same_router\":true}") != NULL);
     CHECK(strstr(out, "\"dbm\":-62,\"own\":false,\"same_radio\":false,\"same_router\":true}") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":2}") != NULL);
@@ -325,12 +323,11 @@ static void test_cycle_starts_with_its_overrun(void)
     memset(&scan, 0, sizeof(scan));
     memset(&result, 0, sizeof(result));
     scan.cycle    = 2;
-    scan.skipped  = 1;
     scan.overruns = 4;
     static const char head[] =
         "{\"schema\":1,\"type\":\"overrun\",\"skipped\":1,\"total\":4}\n"
         "{\"schema\":1,\"type\":\"scan\",\"cycle\":2,";
-    const char *out = run_cycle(&scan, &result);
+    const char *out = run_cycle(&scan, 1, &result);
     CHECK(strncmp(out, head, sizeof(head) - 1) == 0);
 }
 
@@ -345,12 +342,11 @@ static void test_scan_failed_line(void)
     }
     memset(&scan, 0, sizeof(scan));
     scan.cycle    = 5;
-    scan.skipped  = 2;
     scan.overruns = 3;
     scan.failure  = "a \"quoted\" reason";
     log_capture_begin();
     logger_events_enable(sink, NULL);
-    events_scan_failed(&scan);
+    events_scan_failed(&scan, 2);
     (void)log_capture_end();
 
     CHECK_STR(slurp(NULL, sink),
@@ -376,8 +372,8 @@ static void test_disabled_is_silent(void)
     logger_events_enable(sink, NULL);
     logger_events_enable(NULL, NULL);
     events_start("bcm0", "CA", NULL, 10000, 0);
-    events_cycle(&scan, &result);
-    events_overrun(1, 1);
+    events_cycle(&scan, 1, &result);
+    events_scan_failed(&scan, 1);
     events_shutdown(0);
     (void)log_capture_end();
 
@@ -390,7 +386,7 @@ int main(void)
     RUN(test_json_escape_specials);
     RUN(test_json_escape_no_split);
     RUN(test_start_line);
-    RUN(test_overrun_and_shutdown_lines);
+    RUN(test_shutdown_line);
     RUN(test_cycle_matches_golden);
     RUN(test_cycle_escaped_matches_golden);
     RUN(test_own_is_case_insensitive);

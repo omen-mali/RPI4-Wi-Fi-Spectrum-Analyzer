@@ -54,7 +54,6 @@ static int rig_start(int run)
     rig.buf.cycle     = UINT64_MAX;
     rig.buf.scan_ms   = UINT32_MAX;
     rig.buf.truncated = -1;
-    rig.buf.skipped   = UINT32_MAX;
     rig.buf.overruns  = UINT64_MAX;
     rig.buf.failure   = "junk";
     pthread_mutex_init(&rig.mutex, NULL);
@@ -368,7 +367,6 @@ static void test_cycle_publishes_link(void)
     CHECK_EQ_INT(rig.buf.cycle, 0);
     CHECK(rig.buf.scan_ms < 1000);
     CHECK_EQ_INT(rig.buf.truncated, 0);
-    CHECK_EQ_INT(rig.buf.skipped, 0);
     CHECK_EQ_INT(rig.buf.overruns, 0);
 }
 
@@ -403,10 +401,9 @@ static void test_cycle_is_the_schedule_slot(void)
     rig_stop();
     (void)log_capture_end();
     CHECK_EQ_INT(first.cycle, 0);
-    CHECK_EQ_INT(first.skipped, 0);
-    CHECK(second.skipped >= 1);               /* more under load */
-    CHECK_EQ_INT(second.cycle, first.cycle + 1 + second.skipped);
-    CHECK_EQ_INT(second.overruns, second.skipped);
+    CHECK_EQ_INT(first.overruns, 0);
+    CHECK(second.overruns >= 1);              /* more under load */
+    CHECK_EQ_INT(second.cycle, 1 + second.overruns);
 }
 
 static void test_failed_attempt_keeps_slot_and_skips(void)
@@ -429,11 +426,10 @@ static void test_failed_attempt_keeps_slot_and_skips(void)
     (void)log_capture_end();
     /* The failed slot publishes the first overrun, and the next one the second. */
     CHECK_STR(failed.failure, "SCAN_RESULTS failed");
-    CHECK(failed.skipped >= 1);
-    CHECK_EQ_INT(failed.cycle, first.cycle + 1 + failed.skipped);
-    CHECK(second.skipped >= 1);
-    CHECK_EQ_INT(second.cycle, failed.cycle + 1 + second.skipped);
-    CHECK_EQ_INT(second.overruns, failed.skipped + second.skipped);
+    CHECK(failed.overruns > first.overruns);
+    CHECK_EQ_INT(failed.cycle - first.cycle, 1 + failed.overruns - first.overruns);
+    CHECK(second.overruns > failed.overruns);
+    CHECK_EQ_INT(second.cycle - failed.cycle, 1 + second.overruns - failed.overruns);
 }
 
 static void test_signal_poll_failure_keeps_link(void)
@@ -511,7 +507,7 @@ static void test_failed_reopen_recovers_next_request(void)
     CHECK(log_contains(log, "Could not reopen the control connection"));
     CHECK_EQ_INT(snap.count, 8);              /* the next cycle reopened it */
     CHECK_EQ_INT(snap.cycle, 1);              /* the failed slot 0 still counts */
-    CHECK_EQ_INT(snap.skipped, 0);
+    CHECK_EQ_INT(snap.overruns, 0);
     CHECK_EQ_INT(fake_wpa_open_count(), 0);
 }
 

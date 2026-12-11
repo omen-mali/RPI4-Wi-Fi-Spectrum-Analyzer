@@ -132,7 +132,6 @@ struct wifi_scanner {
     uint32_t          period_ms;      /**< Fixed scan period (SCAN request to SCAN request) */
     uint64_t          cycles;         /**< Completed schedule slots */
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
-    uint32_t          unpublished_skips;
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
     uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep; else high-res timer */
 
@@ -661,10 +660,8 @@ static void publish_locked(wifi_scanner_t *scanner, const struct timespec *now,
 
     b->timestamp_ns = (uint64_t)now->tv_sec * 1000000000ULL + (uint64_t)now->tv_nsec;
     b->cycle        = scanner->cycles + scanner->overruns;
-    b->skipped      = scanner->unpublished_skips;
     b->overruns     = scanner->overruns;
     b->failure      = failure;
-    scanner->unpublished_skips = 0;
     pthread_cond_signal(scanner->buffer_cond);
 }
 
@@ -803,7 +800,6 @@ void *wifi_scanner_run(void *arg)
             skipped = schedule_advance(&next, &now, scanner->period_ms);
             if (skipped > 0) {
                 scanner->overruns += skipped;
-                scanner->unpublished_skips += skipped;
                 LOG_WRN("Scan cycle overran its %u ms period: skipped %u slot(s) "
                         "(%llu overrun(s) total)", scanner->period_ms, skipped,
                         (unsigned long long)scanner->overruns);

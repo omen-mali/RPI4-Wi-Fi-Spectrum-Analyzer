@@ -131,7 +131,6 @@ typedef struct {
     size_t        count;                     /**< Number of valid entries */
     uint64_t      timestamp_ns;              /**< Scan completion time (CLOCK_MONOTONIC) */
     uint64_t      cycle;                     /**< Schedule slot this scan ran in */
-    uint32_t      skipped;                   /**< Slots skipped since the previous publish */
     uint64_t      overruns;                  /**< Slots skipped since start */
     uint32_t      scan_ms;                   /**< SCAN request to results event */
     int           truncated;                 /**< Reply near wpa_supplicant's 4096-byte cap */

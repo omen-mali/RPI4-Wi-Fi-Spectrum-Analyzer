@@ -43,7 +43,7 @@ typedef struct wifi_scanner wifi_scanner_t;
  *
  * Opens a control connection and an event-monitoring connection to
  * wpa_supplicant. Both connections are needed:
- *   - Control connection: for sending SCAN / SCAN_RESULTS commands.
+ *   - Control connection: for requests (SCAN, SCAN_RESULTS, STATUS, ...).
  *   - Monitor connection:  for receiving async events (scan completion).
  *
  * @param ctrl_path      Full path of the wpa_supplicant control socket for
@@ -99,8 +99,10 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
  * fixed-rate loop (one slot per period_ms, see SCAN_PERIOD_MS) that:
  *   1. Sends a SCAN command to wpa_supplicant.
  *   2. Blocks in poll() on the monitor socket until the scan-complete event.
- *   3. Retrieves SCAN_RESULTS and parses them.
- *   4. Writes parsed results into the shared buffer (under mutex).
+ *   3. Retrieves and parses SCAN_RESULTS, then queries the association
+ *      (STATUS and SIGNAL_POLL).
+ *   4. Writes the results, or the reason a step failed, into the shared
+ *      buffer (under mutex).
  *   5. Signals the condition variable so the analyzer can wake up.
  *   6. Sleeps until the next slot's absolute deadline (overrun slots are
  *      skipped and counted).

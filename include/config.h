@@ -280,8 +280,8 @@ typedef struct {
  * requires. Default POSIX minimum is PTHREAD_STACK_MIN (usually 8 KB on QNX).
  * 64 KB is generous for these workloads.
  */
-#define SCANNER_STACK_SIZE   (64 * 1024)
-#define ANALYZER_STACK_SIZE  (64 * 1024)
+#define SCANNER_STACK_SIZE   ((size_t)64 * 1024)
+#define ANALYZER_STACK_SIZE  ((size_t)64 * 1024)
 
 /* =========================================================================
  * Logging Configuration

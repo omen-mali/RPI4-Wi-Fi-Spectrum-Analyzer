@@ -443,6 +443,12 @@ void logger_log(log_level_t level, const char *file, int line,
         /* Synchronous fallback. */
         fwrite(buf, 1, len, stderr);
         fflush(stderr);
+    } else if (pthread_equal(pthread_self(), writer_thread)) {
+        /* A sink-error handler's line. Queued, it could find the ring full,
+           and this thread already does all stderr output. */
+        pthread_mutex_unlock(&log_mutex);
+        fwrite(buf, 1, len, stderr);
+        return;
     } else {
         if (ring_push(STREAM_LOG, buf, len, 0) != 0) {
             dropped++;

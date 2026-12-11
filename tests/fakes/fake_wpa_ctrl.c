@@ -46,6 +46,26 @@ static int     fail_open_at_k;   /* countdown; the open that takes it to 0 fails
 
 static const char *DEFAULT_SCAN_EVENT = "<3>CTRL-EVENT-SCAN-RESULTS ";
 
+static int cancel_state;         /* the lock holder's, restored by unlock_fake() */
+
+/** A thread cancelled in the pipe I/O below would leave the lock held. */
+static void lock_fake(void)
+{
+    int state;
+
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state);
+    pthread_mutex_lock(&lock);
+    cancel_state = state;
+}
+
+static void unlock_fake(void)
+{
+    int state = cancel_state;
+
+    pthread_mutex_unlock(&lock);
+    pthread_setcancelstate(state, NULL);
+}
+
 /* --- internals (lock held) ------------------------------------------------ */
 
 /** Queue a copy of @p ev on @p c and make its descriptor readable. Dropped when full. */
@@ -114,7 +134,7 @@ static int get_count(const char *cmd)
 
 void fake_wpa_reset(void)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     for (int i = 0; i < MAX_CONNS; i++) {
         if (conns[i].in_use) {
             close_conn(&conns[i]);
@@ -131,12 +151,12 @@ void fake_wpa_reset(void)
     scan_event_set = 0;
     break_next_pending = 0;
     fail_open_at_k = 0;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 void fake_wpa_set_reply(const char *cmd, int rc, const char *reply)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     for (int i = 0; i < MAX_REPLIES; i++) {
         if (replies[i].cmd[0] == '\0' || strcmp(replies[i].cmd, cmd) == 0) {
             snprintf(replies[i].cmd, CMD_MAX, "%s", cmd);
@@ -146,12 +166,12 @@ void fake_wpa_set_reply(const char *cmd, int rc, const char *reply)
             break;
         }
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 void fake_wpa_set_delay(const char *cmd, int ms)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     for (int i = 0; i < MAX_REPLIES; i++) {
         if (delays[i].cmd[0] == '\0' || strcmp(delays[i].cmd, cmd) == 0) {
             snprintf(delays[i].cmd, CMD_MAX, "%s", cmd);
@@ -159,7 +179,7 @@ void fake_wpa_set_delay(const char *cmd, int ms)
             break;
         }
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 void fake_wpa_set_reply_file(const char *cmd, const char *fixture_name)
@@ -180,43 +200,43 @@ void fake_wpa_set_reply_file(const char *cmd, const char *fixture_name)
 
 void fake_wpa_set_scan_event(const char *event_or_null)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     free(scan_event);
     scan_event = event_or_null ? strdup(event_or_null) : NULL;
     scan_event_set = 1;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 void fake_wpa_break_monitor(void)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     break_next_pending = 1;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 void fake_wpa_fail_open_at(int k)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     fail_open_at_k = k;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 int fake_wpa_open_count(void)
 {
     int n = 0;
-    pthread_mutex_lock(&lock);
+    lock_fake();
     for (int i = 0; i < MAX_CONNS; i++) {
         n += conns[i].in_use;
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return n;
 }
 
 int fake_wpa_call_count(const char *cmd)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int n = get_count(cmd);
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return n;
 }
 
@@ -241,7 +261,7 @@ struct wpa_ctrl *wpa_ctrl_open(const char *ctrl_path)
 {
     (void)ctrl_path;
     struct wpa_ctrl *c = NULL;
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int fail = fail_open_at_k > 0 && --fail_open_at_k == 0;
     for (int i = 0; !fail && i < MAX_CONNS; i++) {
         if (!conns[i].in_use) {
@@ -253,7 +273,7 @@ struct wpa_ctrl *wpa_ctrl_open(const char *ctrl_path)
             break;
         }
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     if (!c) {
         errno = ECONNREFUSED;
     }
@@ -265,26 +285,26 @@ void wpa_ctrl_close(struct wpa_ctrl *ctrl)
     if (!ctrl) {
         return;
     }
-    pthread_mutex_lock(&lock);
+    lock_fake();
     if (ctrl->in_use) {
         close_conn(ctrl);
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 }
 
 int wpa_ctrl_attach(struct wpa_ctrl *ctrl)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     ctrl->attached = 1;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return 0;
 }
 
 int wpa_ctrl_detach(struct wpa_ctrl *ctrl)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     ctrl->attached = 0;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return 0;
 }
 
@@ -296,28 +316,28 @@ int wpa_ctrl_request(struct wpa_ctrl *ctrl, const char *cmd, size_t cmd_len,
     char name[CMD_MAX];
     snprintf(name, sizeof(name), "%.*s", (int)cmd_len, cmd);
 
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int open = ctrl && ctrl->in_use;
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     if (!open) {
         errno = EBADF;                   /* a closed or NULL handle never gets a reply */
         return -1;
     }
 
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int delay_ms = 0;
     for (int i = 0; i < MAX_REPLIES && delays[i].cmd[0]; i++) {
         if (strcmp(delays[i].cmd, name) == 0) {
             delay_ms = delays[i].ms;
         }
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     if (delay_ms > 0) {
         struct timespec d = { delay_ms / 1000, (long)(delay_ms % 1000) * 1000000L };
         nanosleep(&d, NULL);             /* a cancellation point, like the real select() */
     }
 
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int rc = 0;
     const char *text = "UNKNOWN COMMAND\n";
     for (int i = 0; i < MAX_REPLIES && replies[i].cmd[0]; i++) {
@@ -343,13 +363,13 @@ int wpa_ctrl_request(struct wpa_ctrl *ctrl, const char *cmd, size_t cmd_len,
         }
     }
     count_call(name);
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return rc;
 }
 
 int wpa_ctrl_pending(struct wpa_ctrl *ctrl)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     int rc;
     if (break_next_pending && ctrl->attached) {
         break_next_pending = 0;
@@ -357,15 +377,15 @@ int wpa_ctrl_pending(struct wpa_ctrl *ctrl)
     } else {
         rc = ctrl->count > 0;
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
     return rc;
 }
 
 int wpa_ctrl_recv(struct wpa_ctrl *ctrl, char *reply, size_t *reply_len)
 {
-    pthread_mutex_lock(&lock);
+    lock_fake();
     if (ctrl->count == 0) {
-        pthread_mutex_unlock(&lock);
+        unlock_fake();
         return -1;
     }
     char *ev = ctrl->events[ctrl->head];
@@ -375,7 +395,7 @@ int wpa_ctrl_recv(struct wpa_ctrl *ctrl, char *reply, size_t *reply_len)
     if (read(ctrl->pipe_fd[0], &b, 1) != 1) {
         perror("fake_wpa_ctrl: pipe read");
     }
-    pthread_mutex_unlock(&lock);
+    unlock_fake();
 
     size_t n = strlen(ev);
     if (n > *reply_len) {

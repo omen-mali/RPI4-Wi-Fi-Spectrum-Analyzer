@@ -1,6 +1,7 @@
 /**
  * @file scan_parse.h
- * @brief Parse wpa_supplicant SCAN_RESULTS replies; map frequency to channel.
+ * @brief Parse wpa_supplicant's SCAN_RESULTS, STATUS and SIGNAL_POLL replies,
+ *        map frequency to channel, and match APs to the connected router.
  *
  * Pure text processing (it only logs warnings), used by wifi_scanner.c.
  */

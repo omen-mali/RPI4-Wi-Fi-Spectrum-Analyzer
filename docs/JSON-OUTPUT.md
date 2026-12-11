@@ -1,8 +1,8 @@
 # JSON output (`-j`)
 
 With `-j`, the analyzer writes one JSON object per line to stdout, for UIs and scripts. Logs stay on
-stderr, unchanged. Without `-j`, stdout stays empty. If the events can't be written, `-j` exits with
-an error, while `-J` keeps scanning with a warning.
+stderr, unchanged. Without `-j`, stdout stays empty. `-j` stops the analyzer when its output fails or
+its reader goes away. `-J` logs a warning instead and keeps scanning, as if neither had been given.
 
 ```bash
 sudo ~/bin/wifi-analyzer -j 2>analyzer.log | your-reader
@@ -12,25 +12,32 @@ Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
 
 ## Guarantees
 
-- Each line is one complete, compact JSON object. A line is never truncated: one that wouldn't fit
-  is dropped and counted instead.
+- Each line is one complete, compact JSON object. One that wouldn't fit is dropped and counted, never
+  truncated. Only a write error can cut a line short, and then it's the last one.
 - Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
   below.
+- `start` is the first line and `shutdown` the last. A startup that fails can give a `shutdown`
+  without a `start`. `shutdown` is missing when the process was killed or the output failed, and when
+  output had fallen so far behind that it was dropped too, so the stream ends with `dropped`.
 - A cycle is `scan`, one `ap` per AP, `link`, one `channel` per channel, then `analysis`, all with
   the same `cycle`. Only a `dropped` line can come between them. A cycle whose scan fails is a
   single `scan_failed` line instead. `cycle` is the schedule slot, so it jumps over slots an
   overrun skipped (reported by `overrun`) and, rarely, a scan the analyzer missed because the next
   one arrived first.
-- An `overrun` comes just before the `scan` or `scan_failed` of the first cycle after it. An overrun right before
-  shutdown appears only in the log.
+- An `overrun` comes just before the `scan` or `scan_failed` of the first cycle after it. An overrun
+  right before shutdown appears only in the log.
 - Output never holds up scanning. When it falls behind, events are dropped and a `dropped` event
   goes out just before the next event that does get through. A `dropped` line inside a cycle
   means that cycle may be incomplete (the lost event could also be an `overrun`). One at the end of
   the stream reports losses that nothing followed.
-- If the reader goes away, the analyzer shuts down cleanly at its next write, with exit status 0.
-  Every cycle writes something: within a period while scans complete, or after the 30 s scan
-  timeout when a scan's results event never comes.
-  Any other write error (a full disk, say) also stops it, with a failure status.
+- If the reader goes away, `-j` shuts down cleanly at its next write, with exit status 0. Every cycle
+  writes something once its scan completes or fails. That's usually within a period, but a slow scan
+  takes longer: when its results event never comes, it fails 30 s after the scan request was accepted.
+- Any other write error (a full disk, say) also stops `-j`, with a failure status, even when only the
+  lines written during shutdown are lost.
+- With `-J`, both cases end the JSON output for the rest of the run. Scanning and logging go on, and
+  the exit status is the one a run without JSON would give. Use `-j` when the reader owns the
+  analyzer.
 
 ## Events
 

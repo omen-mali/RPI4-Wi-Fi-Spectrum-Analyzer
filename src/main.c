@@ -239,7 +239,7 @@ static void print_usage(const char *prog)
             "                  1..%u = QNX high-resolution timer with that tolerance\n"
             "  -j              Write JSON events to stdout (docs/JSON-OUTPUT.md), and\n"
             "                  exit with an error if they can't be written\n"
-            "  -J              As -j, but keep scanning with a warning instead\n"
+            "  -J              As -j, but warn and keep scanning without them\n"
             "  -h              Show this help\n",
             prog, WIFI_IFACE_DEFAULT, WPA_CTRL_DIR, WIFI_IFACE_DEFAULT,
             WIFI_COUNTRY_DEFAULT, SCAN_PERIOD_MS, SCAN_PERIOD_MS_MIN,
@@ -348,23 +348,29 @@ static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_
 static atomic_int shutting_down;
 static atomic_int events_failed;
 
+/** -J's output failed. The logger has already turned events off, for good. */
+static void on_optional_events_closed(int err)
+{
+    LOG_WRN("Event output failed (%s), continuing without JSON output", strerror(err));
+}
+
 /**
  * @brief -j's output failed: stop as if signalled.
  *
  * Runs on the logger's writer thread. SIGTERM is blocked everywhere and
  * collected by main's sigwait(), so this becomes the usual clean shutdown.
  * A closed reader (EPIPE) is a normal way to stop, any other error a
- * failed run. Once shutdown has begun, a reader leaving changes nothing.
+ * failed run, even while shutting down: the last events are lost.
  */
 static void on_events_closed(int err)
 {
-    if (atomic_load(&shutting_down)) {
-        return;
-    }
     if (err == EPIPE) {
+        if (atomic_load(&shutting_down)) {
+            return;
+        }
         LOG_WRN("Event output closed, stopping");
     } else {
-        LOG_ERR("Event output failed (%s), stopping", strerror(err));
+        LOG_ERR("Event output failed (%s), exiting with a failure status", strerror(err));
         atomic_store(&events_failed, 1);
     }
     kill(getpid(), SIGTERM);
@@ -408,7 +414,7 @@ int main(int argc, char *argv[])
     }
     if (json) {
         /* A closed reader then fails a write (EPIPE) instead of killing a
-           root process mid-cycle, and on_events_closed() stops it cleanly. */
+           root process mid-cycle, and the handler decides what happens. */
         signal(SIGPIPE, SIG_IGN);
     }
 
@@ -420,7 +426,8 @@ int main(int argc, char *argv[])
 
     LOG_INF("=== Wi-Fi Spectrum Analyzer v%s starting ===", APP_VERSION);
 
-    if (json && logger_events_enable(stdout, on_events_closed) != 0) {
+    if (json && logger_events_enable(stdout, json == 1 ? on_events_closed
+                                                       : on_optional_events_closed) != 0) {
         if (json == 1) {
             LOG_ERR("JSON events unavailable: logger writer not running (-J keeps scanning)");
             exit_code = EXIT_FAILURE;
@@ -552,9 +559,6 @@ int main(int argc, char *argv[])
                 caught_signal == SIGINT ? "SIGINT" : "SIGTERM");
     }
     atomic_store(&shutting_down, 1);
-    if (atomic_load(&events_failed)) {
-        exit_code = EXIT_FAILURE;
-    }
 
     /* ----- Step 10: Cancel and join threads ----- */
     LOG_INF("Stopping threads...");
@@ -573,10 +577,14 @@ cleanup_scanner:
 cleanup_shared:
     cleanup_shared_resources();
 cleanup_logger:
+    if (atomic_load(&events_failed)) {
+        exit_code = EXIT_FAILURE;
+    }
     LOG_INF("=== Wi-Fi Spectrum Analyzer stopped (exit_code=%d) ===",
             exit_code);
     events_shutdown(exit_code);
     logger_shutdown();
 
-    return exit_code;
+    /* logger_shutdown() writes the last events, after the banner above. */
+    return atomic_load(&events_failed) ? EXIT_FAILURE : exit_code;
 }

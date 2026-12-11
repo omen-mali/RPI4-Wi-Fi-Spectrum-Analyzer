@@ -11,7 +11,7 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ### Added
 - `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
   `scan_failed` event with the reason when a cycle gets no results, and `-J` does the same but
-  keeps scanning if JSON output can't be enabled.
+  warns and keeps scanning without JSON if that output fails.
 - `scripts/anonymize.py jsonl` anonymizes `-j` captures. Every mode now keeps which addresses
   share a 16-address block, so anonymized captures still show which networks share a router.
 
@@ -25,6 +25,9 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ### Fixed
 - The analyzer stops on SIGINT and SIGTERM even when started with them ignored, as a shell script's
   background job is, so `slay -s SIGINT` works on a backgrounded run.
+- A failed monitor re-attach no longer crashes the next scan cycle.
+- A refused `SCAN_RESULTS` request counts as a failed scan, not as a scan that found no APs.
+- After a request times out, its late reply is no longer read as the answer to the next request.
 
 ## [1.0.1] - 2026-12-06
 

@@ -62,6 +62,13 @@ wsa_add_test(test_logger_events)
 # A sink-error handler run under the ring mutex deadlocks; fail instead of hanging.
 set_tests_properties(test_logger_events PROPERTIES TIMEOUT 60)
 
+wsa_add_test(test_main ${CMAKE_SOURCE_DIR}/src/main.c)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/main.c PROPERTIES
+    COMPILE_DEFINITIONS main=analyzer_main)
+target_link_options(test_main PRIVATE
+    -Wl,--wrap=thread_manager_create -Wl,--wrap=logger_events_enable)
+set_tests_properties(test_main PROPERTIES TIMEOUT 120)
+
 # The level filter is compile-time (LOG_MIN_LEVEL), so this test builds its
 # own logger.c with LOG_WARN.
 wsa_add_test(test_logger_level ${CMAKE_SOURCE_DIR}/src/logger.c)

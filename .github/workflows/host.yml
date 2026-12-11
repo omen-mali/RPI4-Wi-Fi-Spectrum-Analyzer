@@ -72,16 +72,13 @@ jobs:
       - name: cppcheck
         run: cppcheck --enable=warning,performance,portability --error-exitcode=1 --inline-suppr -I include src
       # clang-tidy reads compile_commands.json from a configured host build.
-      # main.c isn't part of the host build, so it isn't checked here.
       - name: Configure the host build for clang-tidy
         run: >-
           cmake -S . -B build/host-clang-none -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_C_COMPILER=clang -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: clang-tidy
-        run: |
-          shopt -s extglob
-          clang-tidy -p build/host-clang-none src/!(main).c
+        run: clang-tidy -p build/host-clang-none src/*.c
 
   scripts:
     runs-on: ubuntu-24.04

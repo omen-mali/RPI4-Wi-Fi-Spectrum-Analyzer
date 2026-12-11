@@ -35,6 +35,7 @@ facts about the QNX image they run on are in [QNX-TARGET.md](QNX-TARGET.md).
 
 - **One portable core.** Everything except `main.c` builds as `wsa_core` for Linux, and QNX-only calls
   sit behind `#ifdef __QNX__` with POSIX fallbacks. That seam needed no platform layer.
+  `test_main` runs `main.c` whole, in child processes.
 - **Pure functions instead of a fake clock.** The slot maths is `schedule_advance()`, which tests call
   with chosen timestamps, so the target code has no test hooks.
 - **libwpactrl is faked at link time.** `tests/fakes/fake_wpa_ctrl.c` replays recorded replies and

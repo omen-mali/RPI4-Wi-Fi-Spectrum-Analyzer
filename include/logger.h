@@ -5,8 +5,9 @@
  * Provides an asynchronous logging facility suitable for use from
  * real-time threads. A call formats the line (timestamped at call time) and
  * copies it into a fixed ring buffer. A dedicated writer thread
- * (LOGGER_WRITER_PRIORITY, SCHED_RR) does all output to stderr, which on QNX
- * can be redirected to a file or slogger2. Callers never block on I/O.
+ * (LOGGER_WRITER_PRIORITY, SCHED_RR) does all output: log lines to stderr,
+ * which on QNX can be redirected to a file or slogger2, and -j event lines to
+ * their own sink. Callers never block on I/O.
  *
  * Best practices:
  *   - Always use these logging functions instead of raw printf/fprintf.
@@ -55,7 +56,8 @@ void logger_shutdown(void);
  *   [TIMESTAMP] [LEVEL] [file:line] message
  *
  * This function is thread-safe and doesn't block on I/O (only briefly on the
- * ring mutex). Output order matches call order.
+ * ring mutex). Output order matches call order, except that a line logged by
+ * a sink-error handler goes out at once, ahead of the queue.
  *
  * @param level   Severity level (LOG_DEBUG, LOG_INFO, LOG_WARN, LOG_ERROR).
  * @param file    Source file name (use __FILE__).

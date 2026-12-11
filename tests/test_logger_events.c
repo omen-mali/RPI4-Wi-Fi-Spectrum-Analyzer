@@ -284,6 +284,30 @@ static void test_log_reusing_event_slot_stays_on_stderr(void)
     fclose(sink);
 }
 
+/**
+ * @return 0 if every seq is delivered in order or counted where it's missing,
+ *         and the oldest LOG_RING_ENTRIES all arrived.
+ */
+static int check_seq_stream(const char *out, long total)
+{
+    long next = 0;
+
+    for (const char *p = out; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
+        char want[32];
+        int  n = snprintf(want, sizeof(want), "{\"seq\":%ld}\n", next);
+
+        if (strncmp(p, want, (size_t)n) == 0) {
+            next++;
+        } else if (next >= LOG_RING_ENTRIES &&
+                   strncmp(p, DROPPED_KEY, sizeof(DROPPED_KEY) - 1) == 0) {
+            next += atol(p + sizeof(DROPPED_KEY) - 1);
+        } else {
+            return -1;
+        }
+    }
+    return next == total ? 0 : -1;
+}
+
 static void test_events_ring_full_never_waits(void)
 {
     const int total = LOG_RING_ENTRIES + 10;
@@ -309,11 +333,7 @@ static void test_events_ring_full_never_waits(void)
     long drops = dropped_events(out);
     CHECK_EQ_INT(lines + drops, total);
     CHECK(drops >= total - LOG_RING_ENTRIES - 1);
-    for (long i = 0; i < lines; i++) {       /* the newest are dropped, not the oldest */
-        int n = snprintf(line, sizeof(line), "{\"seq\":%ld}\n", i);
-        (void)n;
-        CHECK(strstr(out, line) != NULL);
-    }
+    CHECK_EQ_INT(check_seq_stream(out, total), 0);
     CHECK(log_contains(log, "[logger] 1 message(s) dropped") ||
           log_contains(log, "[logger] 2 message(s) dropped"));
 }
@@ -378,6 +398,53 @@ static ssize_t cookie_write(void *c, const char *buf, size_t size)
         cookie_len += size;
     }
     return (ssize_t)size;
+}
+
+static ssize_t block_then_fail(void *c, const char *buf, size_t size)
+{
+    (void)c;
+    (void)buf;
+    (void)size;
+    atomic_fetch_add(&cookie_calls, 1);
+    while (!atomic_load(&cookie_release)) {
+        sleep_ms(1);
+    }
+    errno = EPIPE;
+    return 0;
+}
+
+static void log_sink_error(int err)
+{
+    LOG_WRN("handler saw errno %d", err);
+}
+
+static void test_handler_log_line_survives_a_full_ring(void)
+{
+    cookie_io_functions_t io = { NULL, block_then_fail, NULL, NULL };
+    FILE *sink = fopencookie(NULL, "w", io);
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    setvbuf(sink, NULL, _IONBF, 0);
+    atomic_store(&cookie_calls, 0);
+    atomic_store(&cookie_release, 0);
+    log_capture_begin();
+    logger_events_enable(sink, log_sink_error);
+    emit("{\"e\":1}");
+    for (int i = 0; i < 500 && atomic_load(&cookie_calls) == 0; i++) {
+        sleep_ms(10);
+    }
+    for (int i = 0; i < LOG_RING_ENTRIES + 5; i++) {
+        LOG_INF("fill %d", i);
+    }
+    atomic_store(&cookie_release, 1);
+    const char *log = log_capture_end();
+
+    CHECK_EQ_INT(count_of(log, "handler saw errno"), 1);
+    CHECK(log_contains(log, "[logger] 5 message(s) dropped"));
+    fclose(sink);
 }
 
 static void test_events_failed_note_skips_its_line(void)
@@ -497,6 +564,7 @@ int main(void)
     RUN(test_log_reusing_event_slot_stays_on_stderr);
     RUN(test_events_ring_full_never_waits);
     RUN(test_events_drop_reported_before_next_event);
+    RUN(test_handler_log_line_survives_a_full_ring);
     RUN(test_events_failed_note_skips_its_line);
     RUN(test_events_flush_error_calls_handler);
     RUN(test_events_write_error_calls_handler);

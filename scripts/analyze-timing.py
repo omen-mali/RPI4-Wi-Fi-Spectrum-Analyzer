@@ -23,7 +23,9 @@ Metrics:
   schedule error    fixed-rate builds: A[i] - (A[0] + i * period)  (drift)
   cmd round trip    B - A
   scan duration     C - B   (firmware scan; + up to 100 ms with older polling)
-  event->publish    D - C   (SCAN_RESULTS request + parse + publish)
+  event->publish    D - C   (SCAN_RESULTS request + parse + publish, and the
+                            STATUS and SIGNAL_POLL requests in builds with -j,
+                            so don't compare it with older builds)
   publish->analysis E - D   (cond-var hand-off to the RR analyzer thread)
 
 --json prints one JSON object keyed by log path instead of the tables. Each

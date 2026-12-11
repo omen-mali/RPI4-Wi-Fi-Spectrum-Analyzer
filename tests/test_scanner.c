@@ -220,6 +220,22 @@ static void test_scan_event_timeout(void)
     CHECK(log_contains(log, "Timed out waiting for scan completion (300 ms)"));
 }
 
+static void test_scan_request_errors(void)
+{
+    static const int rcs[] = { -1, -2 };     /* error, timeout */
+
+    for (size_t i = 0; i < 2; i++) {
+        scan_buffer_t snap;
+
+        script_ok();
+        fake_wpa_set_reply("SCAN", rcs[i], NULL);
+        log_capture_begin();
+        first_failure(&snap, 1500);
+        (void)log_capture_end();
+        CHECK_STR(snap.failure, "SCAN request failed");
+    }
+}
+
 static void test_request_timeout(void)
 {
     script_ok();
@@ -571,6 +587,7 @@ int main(void)
     RUN(test_fail_busy_still_reads_results);
     RUN(test_scan_failed_event);
     RUN(test_scan_event_timeout);
+    RUN(test_scan_request_errors);
     RUN(test_request_timeout);
     RUN(test_scan_not_accepted);
     RUN(test_scan_results_failure);

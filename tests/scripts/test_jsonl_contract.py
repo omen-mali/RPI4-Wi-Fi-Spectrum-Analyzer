@@ -143,7 +143,7 @@ def stream_problems(events):
         nxt = type_of(events[n]) if n < len(events) else None
         if t == "start" and n != 1:
             out.append("line %d: start isn't first" % n)
-        if t == "shutdown" and any(type_of(x) != "dropped" for x in events[n:]):
+        if t == "shutdown" and n != len(events):
             out.append("line %d: shutdown isn't last" % n)
         if t == "overrun" and nxt not in (None, "scan", "scan_failed", "dropped"):
             out.append("line %d: overrun not followed by a cycle" % n)
@@ -219,8 +219,9 @@ class CheckerTest(unittest.TestCase):
 
     def test_valid(self):
         good = [("start", {})] + CYCLE + [("overrun", {}), ("scan_failed", {"cycle": 3}),
-                                          ("shutdown", {}), ("dropped", {})]
+                                          ("shutdown", {})]
         self.assertEqual(stream_problems(stream(*good)), [])
+        self.assertEqual(stream_problems(stream(*good[:-1], ("dropped", {}))), [])
 
     def test_lost_scan_link_or_analysis_pass(self):
         nxt = [(t, {"cycle": 2}) for t, _ in CYCLE]
@@ -268,6 +269,7 @@ class CheckerTest(unittest.TestCase):
     def test_start_and_shutdown_placement(self):
         self.assertBroken(CYCLE + [("start", {})], "start isn't first")
         self.assertBroken([("shutdown", {})] + CYCLE, "shutdown isn't last")
+        self.assertBroken(CYCLE + [("shutdown", {}), ("dropped", {})], "shutdown isn't last")
 
     def test_overrun_placement(self):
         self.assertBroken([("overrun", {}), ("channel", {})], "overrun not followed")

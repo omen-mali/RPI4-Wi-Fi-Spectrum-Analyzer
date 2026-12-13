@@ -1,18 +1,6 @@
-# =============================================================================
-# QNX Neutrino RTOS Cross-Compilation Toolchain File
-# Target: Raspberry Pi 4 (BCM2711) - aarch64
-# =============================================================================
-#
-# Prerequisites:
-#   - QNX SDP 8.0 installed on the host machine
-#   - Environment sourced: source <SDP_PATH>/qnxsdp-env.sh
-#     This sets QNX_HOST, QNX_TARGET, and adds tools to PATH.
-#
-# Usage:
-#   mkdir build && cd build
-#   cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/qnx_aarch64.toolchain.cmake
-#   cmake --build .
-# =============================================================================
+# Cross-compiles for QNX 8.0 on aarch64le (Raspberry Pi 4). Source the SDP's
+# qnxsdp-env.sh first: it sets QNX_HOST, QNX_TARGET and PATH (README,
+# "Building").
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -39,8 +27,7 @@ set(QNX_HOST "$ENV{QNX_HOST}")
 set(QNX_TARGET "$ENV{QNX_TARGET}")
 
 # -- Compilers --
-# qcc is the QNX compiler driver; it wraps GCC and ensures correct QNX ABI.
-# Use -Vgcc_ntoaarch64le to target 64-bit ARM (little-endian) for the Pi 4.
+# qcc is QNX's GCC driver. gcc_ntoaarch64le selects 64-bit little-endian ARM.
 set(CMAKE_C_COMPILER   "${QNX_HOST}/usr/bin/qcc")
 set(CMAKE_CXX_COMPILER "${QNX_HOST}/usr/bin/q++")
 
@@ -56,7 +43,6 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT    "-Vgcc_ntoaarch64le")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-Vgcc_ntoaarch64le")
 
 # -- Sysroot --
-# Points the compiler to QNX system headers and libraries for the target.
 set(CMAKE_SYSROOT "${QNX_TARGET}")
 # Target libraries live under $QNX_TARGET/aarch64le/{lib,usr/lib}, and the
 # shared headers under $QNX_TARGET/usr/include. List the arch dir first so

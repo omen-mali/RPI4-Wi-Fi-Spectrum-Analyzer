@@ -11,7 +11,7 @@
 # the file, and from the current directory when it comes from the environment.
 
 # Loads the settings file if there is one. A WSA_LOCAL_ENV naming a missing
-# file is an error; a missing default local.env isn't. Sets WSA_LOCAL_ENV_DIR
+# file is an error, but a missing default local.env isn't. Sets WSA_LOCAL_ENV_DIR
 # to the file's directory (the repo root when there's no file), which
 # wsa_local_path() resolves relative paths against. Path settings already in
 # the environment are made absolute first, from the current directory, so only

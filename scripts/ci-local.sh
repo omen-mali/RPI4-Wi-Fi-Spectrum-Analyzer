@@ -29,11 +29,13 @@
 #              couldn't be reached, or the run timed out or didn't come back
 #              complete, not that the app failed.
 #
-# Exit status: 0 when every check passed, or when the Pi was unreachable
-# (pi/smoke=error) and --release wasn't given; 130 when interrupted (INT, TERM
-# or HUP); otherwise non-zero: 1 for a failed check, a timed out or incomplete
-# Pi run, or a status that couldn't be posted, and gh's own status when
-# publishing the release fails.
+# Exit status:
+#   0    every check passed, or the Pi was unreachable (pi/smoke=error)
+#        without --release
+#   1    a check failed, the Pi run timed out or came back incomplete, or a
+#        status couldn't be posted
+#   130  interrupted (INT, TERM or HUP)
+#   gh's own status when publishing the release fails
 #
 # Run it from a clean checkout of a commit that's on GitHub: the statuses are
 # posted on HEAD's SHA, with your existing gh login. You type the SSH and sudo
@@ -81,7 +83,7 @@ case "$RUN_SECS" in ''|*[!0-9]*|0?*) die "--seconds must be a whole number witho
 [ "$NO_PI" = 1 ] || wsa_require_pi "$PI_ARG"
 
 # --- Refuse to run when the statuses couldn't describe HEAD --------------------
-# Untracked files are allowed outside the build inputs; inside them, one could
+# Untracked files are allowed outside the build inputs. Inside them, one could
 # be built (a header on the include path) without being in the commit, even
 # if git ignores it.
 # A dry run posts nothing, so what GitHub has only warrants a warning there.
@@ -112,19 +114,19 @@ mkdir -p "$OUT"
 # run's for the same SHA go first, whichever way this run ends.
 rm -rf "$OUT/pi" "$OUT/deploy.txt" "$OUT/smoke.json" "$OUT/smoke-verdict.txt"
 
-# The tag is checked before anything is built, so a bad tag fails fast; that
+# The tag is checked before anything is built, so a bad tag fails fast. That
 # it names the built version can only be checked after the build.
 if [ "$RELEASE" = 1 ]; then
     TAG="$(git describe --exact-match --tags HEAD 2>/dev/null)" \
         || die "--release: HEAD isn't a tag"
     [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--release: tag $TAG isn't vX.Y.Z"
-    # The peeled "^{}" line (annotated tags) sorts last; a lightweight tag has only one.
+    # The peeled "^{}" line (annotated tags) sorts last. A lightweight tag has only one.
     # An unreachable origin leaves REMOTE_SHA empty, which github_needs judges.
     REMOTE_SHA="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null | tail -1 | cut -f1 || true)"
     [ "$REMOTE_SHA" = "$SHA" ] || github_needs "--release: push tag $TAG first (GitHub doesn't have it on this commit)"
     NOTES="$OUT/release-notes.md"
     [ -f CHANGELOG.md ] || die "--release: CHANGELOG.md not found"
-    # The section runs to the next "## " heading; link definitions ("[x]: url") are left out.
+    # The section runs to the next "## " heading, without link definitions ("[x]: url").
     awk -v h="## [${TAG#v}]" 'index($0, h) == 1 {f = 1; next} f && /^## / {exit} f && /^\[[^]]*\]: / {next} f' \
         CHANGELOG.md >"$NOTES"
     grep -q '[^[:space:]]' "$NOTES" || die "--release: CHANGELOG.md has no '## [${TAG#v}]' section"
@@ -154,7 +156,7 @@ CHILD=""
 # Posts one commit status, or in a dry run only prints it, and records it in
 # statuses.txt. A post GitHub rejected is recorded with "(not posted)" and
 # counted in POST_FAILED, which makes the run exit 1. PENDING lists contexts
-# left pending, for on_exit to close; a final state takes its context off
+# left pending, for on_exit to close. A final state takes its context off
 # even when the post failed, so on_exit doesn't report it as interrupted.
 post() {  # context state description
     local desc="${3//$HOME/~}" note=""
@@ -211,7 +213,7 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
 
-# Runs a command with a time limit; returns 124 if the limit stopped it.
+# Runs a command with a time limit, and returns 124 if the limit stopped it.
 # macOS has no timeout(1), so a background watchdog sends TERM to the command
 # and its children at the limit, and KILL if they're still there
 # TIMEOUT_GRACE seconds later (the TERM lets measure-timing.sh restore

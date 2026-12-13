@@ -7,18 +7,22 @@ Usage:
     anonymize.py jsonl <in> <out>   wifi-analyzer -j output
 
 MACs become locally administered xx:00:00:xx:xx:xx addresses that keep the
-16-address blocks the analyzer groups a router's networks by.
-In scan mode the SSID column becomes net-NN (first-seen order; an empty SSID stays empty). In log
-mode the values of ssid=, bssid=, address=, p2p_device_address= and uuid= are
-replaced, and ip_address= lines are dropped. An SSID quoted inside another
-line, as ssid="...", SSID "...", SSID='...' or SSID '...', becomes net-NN too,
-the same name as in the STATUS reply. These forms match in any letter case and
-also after another word ending in ssid (previous-ssid='...'); a name in any
-other form is left as it is, so check the result by eye. Each line keeps its
-own ending (LF or CRLF). In jsonl mode, at any depth, ssid values become
-net-NN, bssid and excluded_bssid values are mapped whole, and MACs in other
-strings are mapped. Each line is re-written compactly, keeping key order. A
-line that isn't a JSON object stops it with exit status 1 and no output file.
+16-address blocks the analyzer groups a router's networks by. SSIDs become
+net-NN in first-seen order, and an empty SSID stays empty.
+
+In scan mode the SSID column is replaced. In log mode the values of ssid=,
+bssid=, address=, p2p_device_address= and uuid= are replaced, and ip_address=
+lines are dropped. An SSID quoted inside another line, as ssid="...",
+SSID "...", SSID='...' or SSID '...', becomes net-NN too, the same name as in
+the STATUS reply. These forms match in any letter case and also after another
+word ending in ssid (previous-ssid='...'). A name in any other form is left as
+it is, so check the result by eye. Each line keeps its own ending (LF or CRLF).
+
+In jsonl mode, at any depth, ssid values become net-NN, bssid and
+excluded_bssid values are mapped whole, and MACs in other strings are mapped.
+Each line is re-written compactly, keeping key order. A line that isn't a JSON
+object stops it with exit status 1 and no output file.
+
 The same input always gives the same output, numbered within that one file.
 """
 
@@ -29,8 +33,8 @@ import sys
 MAC_RE = re.compile(r"\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", re.IGNORECASE)
 KEY_RE = re.compile(r"^(ssid|bssid|address|p2p_device_address|uuid)=(.*)$")
 # SSIDs inside other lines, quoted as wpa_supplicant prints them in events and
-# messages: ssid="..." in CTRL-EVENT-SSID-*, SSID "...", and SSID='...' or
-# SSID '...' when associating; any letter case. Its encoder escapes '"' and
+# messages, in any letter case: ssid="..." in CTRL-EVENT-SSID-*, SSID "...",
+# and SSID='...' or SSID '...' when associating. Its encoder escapes '"' and
 # '\\' with a backslash but leaves "'" alone, so a double-quoted name (group 1)
 # ends at the first unescaped '"', and a single-quoted one (group 2) at the
 # last "'" on the line (a line carries one SSID). One pattern, so names on a
@@ -69,7 +73,7 @@ class Mapper:
             2 + 4 * k, n >> 12, (n >> 4) & 0xFF, (n & 0xF) << 4 | (o[5] & 0xF))
 
     def ssid(self, value):
-        """net-NN for value; an empty (hidden) SSID stays empty."""
+        """net-NN for value. An empty (hidden) SSID stays empty."""
         return "net-%02d" % first_seen(self.ssids, value) if value else ""
 
     def uuid(self, value):
@@ -98,7 +102,7 @@ def join_lines(pairs):
 
 
 def anonymize_scan(text, mapper):
-    """Anonymize SCAN_RESULTS text; the header line is kept as is."""
+    """Anonymize SCAN_RESULTS text. The header line is kept as is."""
     lines = split_lines(text)
     out = lines[:1]
     for line, ending in lines[1:]:

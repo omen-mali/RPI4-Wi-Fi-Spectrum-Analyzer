@@ -52,3 +52,7 @@ sudo touch /boot/wpa_supplicant.conf                                  # then reb
   process's priority until it restarts.
 - sshd drops a password prompt that's left waiting, so scripts that log in to the Pi need someone
   at the terminal.
+- `scp` with a remote wildcard fails against the image's sshd. `tar` over `ssh` works.
+- `sh` is QNX's ksh, so scripts run on the Pi stick to POSIX sh.
+- `sudo` drops `LD_LIBRARY_PATH`, so `~/bin/wifi-analyzer` sets it after the switch to root.
+- Without root, `pidin` shows only your own processes.

@@ -11,8 +11,8 @@ from test_anonymize import ANON_MAC_RE
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CAPTURES = sorted(glob.glob(os.path.join(ROOT, "tests", "fixtures", "jsonl", "*.jsonl")))
 
-# Each event type's keys after schema and type, in order, with their JSON
-# types as docs/JSON-OUTPUT.md lists them. "?" marks a key that can be null.
+# Keys after schema and type, in wire order, with docs/JSON-OUTPUT.md's types.
+# A trailing "?" means the value can be null.
 KEYS = {
     "start": [("version", "str"), ("iface", "str"), ("country", "str"),
               ("radio_country", "str?"), ("period_ms", "int"), ("wake_tolerance_ns", "int")],

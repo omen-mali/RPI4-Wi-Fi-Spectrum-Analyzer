@@ -18,7 +18,7 @@
 static unsigned long test_checks_;
 static unsigned long test_failures_;
 
-/** Record one check; print the location and detail when it failed. */
+/** Record one check, and print the location and detail if it failed. */
 #define TEST_RECORD_(ok, ...)                                         \
     do {                                                              \
         test_checks_++;                                               \
@@ -65,7 +65,7 @@ static unsigned long test_failures_;
         fn();                                                         \
     } while (0)
 
-/** Print the summary; return the process exit code (0 when all passed). */
+/** Print the summary. @return The exit code, 0 when all passed. */
 static inline int test_finish(void)
 {
     printf("%lu checks, %lu failed\n", test_checks_, test_failures_);

@@ -42,7 +42,7 @@ static delay_t delays[MAX_REPLIES];
 static char   *scan_event;
 static int     scan_event_set;   /* 0: use the default */
 static int     break_next_pending;
-static int     fail_open_at_k;   /* countdown; the open that takes it to 0 fails */
+static int     fail_open_at_k;   /* countdown: the open that takes it to 0 fails */
 
 static const char *DEFAULT_SCAN_EVENT = "<3>CTRL-EVENT-SCAN-RESULTS ";
 
@@ -320,7 +320,7 @@ int wpa_ctrl_request(struct wpa_ctrl *ctrl, const char *cmd, size_t cmd_len,
     int open = ctrl && ctrl->in_use;
     unlock_fake();
     if (!open) {
-        errno = EBADF;                   /* a closed or NULL handle never gets a reply */
+        errno = EBADF;
         return -1;
     }
 

@@ -141,7 +141,7 @@ static void stall_release(void)
     CHECK(stall.reading);
 }
 
-/** Close to signal EOF; return what the reader kept. */
+/** Signal EOF, and return what the reader kept. */
 static const char *stall_close(void)
 {
     fclose(stall.sink);
@@ -368,7 +368,7 @@ static void test_events_drop_reported_before_next_event(void)
     static const char first[] =
         "{\"t\":\"scan\"}\n" DROPPED_KEY "1}\n{\"t\":\"analysis\"}\n";
     CHECK(strncmp(out, first, sizeof(first) - 1) == 0);
-    /* Every lap event is delivered or counted once; a stale count adds one. */
+    /* A stale drop count would count a loss twice. */
     CHECK_EQ_INT(count_of(out, "{\"lap\":") + dropped_events(out),
                  LOG_RING_ENTRIES + 1);
 }
@@ -499,7 +499,7 @@ static void on_sink_error(int err)
     atomic_fetch_add(&sink_error_calls, 1);
 }
 
-/** Emit into a pipe whose reader has gone; @p unbuffered makes fwrite fail. */
+/** Emit into a pipe whose reader has gone. @p unbuffered makes fwrite fail. */
 static void run_sink_error(int unbuffered)
 {
     int   fds[2];

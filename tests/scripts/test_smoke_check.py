@@ -1,4 +1,4 @@
-"""Tests for scripts/smoke-check.py (run: python3 -m unittest discover -s tests/scripts)."""
+"""Tests for scripts/smoke-check.py."""
 
 import json
 import os
@@ -18,7 +18,7 @@ ERROR_LINE = "[2026-11-20 19:35:23.900] [ERROR] [wifi_scanner.c:624] Failed to r
 
 # The fixture: 180 s, 18 completed scans, 10000 ms period logged, wake latency p99 0.012 ms, 17 APs at most.
 def limits(seconds=180, p99_max_ms=2.0, min_aps=1):
-    """smoke-check.py's limit arguments; the defaults pass on the fixture."""
+    """smoke-check.py's limit arguments. The defaults pass on the fixture."""
     return ["--seconds", str(seconds), "--p99-max-ms", str(p99_max_ms), "--min-aps", str(min_aps)]
 
 
@@ -130,7 +130,7 @@ class SmokeCheckTest(unittest.TestCase):
         self.assertEqual(out, "FAIL no wake lateness samples")
 
     def test_scan_floor_uses_the_logged_period(self):
-        # 180 s at a logged 5000 ms needs 36 - 2 = 34; the fixture has 18.
+        # 180 s at a logged 5000 ms needs 36 - 2 = 34, and the fixture has 18.
         rc, out = self.check(self.log_with_period(5000), *PASSING)
         self.assertEqual(rc, 1)
         self.assertEqual(out, "FAIL scans=18, need >= 34")

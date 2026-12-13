@@ -1,4 +1,4 @@
-"""Tests for scripts/ci-local.sh's gates (run: python3 -m unittest discover -s tests/scripts).
+"""Tests for scripts/ci-local.sh's gates.
 
 Each test runs the real ci-local.sh in a throwaway git repository whose
 commit looks pushed (refs/remotes/origin/main points at it). Stubs stand in
@@ -23,7 +23,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "timing", "smoke.txt")
 STOP_OK = "[2026-11-20 19:35:24.000] [INFO] [main.c:507] === Wi-Fi Spectrum Analyzer stopped (exit_code=0) ===\n"
 
-# The real scripts ci-local.sh runs or sources; the rest are stubs below.
+# The real scripts ci-local.sh runs or sources. The rest are stubs below.
 COPIED = ["ci-local.sh", "local-env.sh", "ci-thresholds.env", "smoke-check.py", "analyze-timing.py"]
 # Variables from a developer's shell that would change what the run does:
 # the project's settings, the stubs' controls, git's, and bash's own hooks.
@@ -90,7 +90,7 @@ esac
 # gh: logged in, finds the repo, and accepts a well-formed status post
 # (POST, every field as an -f pair) unless its state is STUB_GH_REJECT. Each
 # post is logged as tab-separated endpoint, context, state and description.
-# Release commands are logged to releases.txt; the release exists when
+# Release commands are logged to releases.txt, and the release exists when
 # STUB_RELEASE_EXISTS is set.
 GH = """#!/bin/sh
 case "$1" in
@@ -195,7 +195,7 @@ class CiLocalTest(unittest.TestCase):
         self.addCleanup(self.kill_groups)
 
     def git(self, *args):
-        """Run git in the test repo without the caller's config; return its stdout."""
+        """Run git in the test repo without the caller's config, and return its stdout."""
         return subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True,
                               text=True, env=clean_env()).stdout.strip()
 
@@ -219,8 +219,8 @@ class CiLocalTest(unittest.TestCase):
                 pass
 
     def run_ci(self, *args, timeout=60, **stub_env):
-        """Run ci-local.sh with args in its own process group; return (exit
-        code, output, wall-clock time it ended)."""
+        """Run ci-local.sh with args in its own process group, and return
+        (exit code, output, wall-clock time it ended)."""
         env = clean_env()
         env.update({
             "PATH": self.stubs + os.pathsep + env["PATH"],
@@ -263,7 +263,7 @@ class CiLocalTest(unittest.TestCase):
         return {name: float(t) for name, t in (line.split() for line in self.read_lines("events.txt"))}
 
     def posts(self):
-        """The (context, state) pairs gh was asked to post, in order; every
+        """The (context, state) pairs gh was asked to post, in order. Every
         post must be addressed to this repo's statuses for HEAD."""
         rows = [line.split("\t") for line in self.read_lines("posts.txt")]
         for endpoint, *_ in rows:

@@ -124,7 +124,6 @@ static const char *cycle_output(const char *scan_name, int with_link)
     return run_cycle(&scan, 0, &result);
 }
 
-/** Append one AP to @p s. */
 static void add_ap(scan_buffer_t *s, const char *bssid, uint16_t freq, int8_t dbm)
 {
     scan_result_t *e = &s->entries[s->count++];

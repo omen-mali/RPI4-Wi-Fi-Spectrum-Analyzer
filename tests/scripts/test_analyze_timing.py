@@ -1,4 +1,4 @@
-"""Tests for scripts/analyze-timing.py (run: python3 -m unittest discover -s tests/scripts)."""
+"""Tests for scripts/analyze-timing.py."""
 
 import json
 import os

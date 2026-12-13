@@ -21,8 +21,8 @@ sudo touch /boot/wpa_supplicant.conf                                  # then reb
 
 ## Networking
 
-- io-sock runs the `genet` Ethernet and `qwdi_dhd_sdio-2_11-rpi4` Wi-Fi drivers. The Wi-Fi interface
-  is `bcm0`, not `wlan0`.
+- io-sock uses `genet` for Ethernet (`genet0`) and `devs-qwdi_dhd_sdio-2_11-rpi4.so` for Wi-Fi
+  (`bcm0`, not `wlan0`).
 - The image's startup sets the hostname to `qnxpi` after network init, which may override `HOSTNAME`
   from `/boot/network` (#13).
 - `<hostname>.local` needs mDNS on the network. A phone hotspot may not pass it, so use the Pi's
@@ -47,7 +47,8 @@ sudo touch /boot/wpa_supplicant.conf                                  # then reb
 - The system tick is 1 ms. `ClockPeriod()` is read-only on QNX 8, so the tick can only be set at boot
   (`procnto -C`).
 - Sub-tick wakes need `TimerTimeout()` with `TIMER_TOLERANCE` and `_NTO_TIMEOUT_NANOSLEEP`, and the
-  `PROCMGR_AID_HIGH_RESOLUTION_TIMER` ability.
+  `PROCMGR_AID_HIGH_RESOLUTION_TIMER` ability. The timer hardware is then programmed for the deadline
+  itself instead of the next tick.
 - `slay` doesn't exit 0 on success, so don't test its status. `slay -P 14r <name>` changes a running
   process's priority until it restarts.
 - sshd drops a password prompt that's left waiting, so scripts that log in to the Pi need someone

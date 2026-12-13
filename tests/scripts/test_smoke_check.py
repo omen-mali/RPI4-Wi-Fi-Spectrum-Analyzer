@@ -1,5 +1,3 @@
-"""Tests for scripts/smoke-check.py."""
-
 import json
 import os
 import shutil

@@ -203,7 +203,6 @@ class HostScriptsTest(ScriptTest):
         self.local = os.path.join(self.dir, "local")
 
     def measure(self, *args, **env):
-        """Run measure-timing.sh u@h args, and return (exit code, output)."""
         env.setdefault("STUB_PI_RUN", self.pi_run)
         env.setdefault("MEASURE_LOCAL_DIR", self.local)
         return self.run_script(["bash", os.path.join(SCRIPTS, "measure-timing.sh"), "u@h", *args], **env)

@@ -17,8 +17,11 @@
 /**
  * @brief Parse a SCAN_RESULTS reply, at most @p max_results rows.
  *
- * Modifies @p response, so nothing is allocated. Rows without a bssid or a
- * valid frequency and signal are skipped. A missing SSID gives an empty string.
+ * @p response must be NUL-terminated, and @p results must have room for
+ * @p max_results entries. @p response is modified, so nothing is allocated.
+ * A row is skipped without a bssid, frequency or signal field, or when the
+ * frequency isn't 1-65535 or either field doesn't start with a number. A
+ * missing SSID gives an empty string.
  *
  * @return Number of entries written to @p results.
  */

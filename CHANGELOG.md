@@ -17,8 +17,8 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ### Changed
 - **Breaking:** The AP the Pi is connected to, and networks that appear to share its router (a guest
-  network, the router's other band), no longer count as interference. AP counts and scores leave them
-  out, so the same scan can recommend a different channel. No setup changes are needed.
+  network, the router's other band), are left out of each channel's AP count and score, so the same
+  scan can recommend a different channel. No setup changes are needed.
 
 ### Fixed
 - `slay -s SIGINT` stops an analyzer that a shell script started in the background, where SIGINT

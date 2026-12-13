@@ -176,8 +176,8 @@ of its JSON output closes the pipe.
 | --- | --- |
 | `wpa_ctrl_open(...) failed ... No such file or directory` | Wrong interface name, or wpa_supplicant isn't running on it. Check `ls /var/run/wpa_supplicant/`. |
 | `wpa_ctrl_open(...) failed ... Permission denied` | Not running as root. |
-| `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | Too many APs nearby. The analyzer reads the first 4096 bytes of the list, about 50-60 APs, and misses the rest (#12). |
-| `wpa_ctrl_request('SCAN_RESULTS') timed out` on every cycle | About 150 or more APs nearby, so the reply is too big for QNX's socket limit ([workaround](docs/QNX-TARGET.md#wpa_supplicant)). |
+| `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | The reply nearly filled the analyzer's 4096-byte buffer (about 50-60 APs), so the AP list is probably cut short (#12). |
+| `wpa_ctrl_request('SCAN_RESULTS') timed out` on every cycle | Too many APs nearby for QNX's socket limit ([threshold and workaround](docs/QNX-TARGET.md#wpa_supplicant)). |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
 | `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
@@ -278,8 +278,9 @@ otherwise it's a patch.
 
 ### Releases
 
-1. Set `project(VERSION)` in `CMakeLists.txt` and turn `[Unreleased]` in `CHANGELOG.md` into a
-   `## [X.Y.Z]` section.
+1. Set `project(VERSION)` in `CMakeLists.txt`. In `CHANGELOG.md`, turn `[Unreleased]` into a
+   `## [X.Y.Z] - <date>` section, start a new empty `[Unreleased]` above it, and update the compare
+   links at the bottom.
 2. Once that's on `main`, tag it `vX.Y.Z` and push the tag.
 3. Run `scripts/ci-local.sh --release`. It builds the binary for that tag and attaches it to the
    GitHub Release as `wifi_spectrum_analyzer-vX.Y.Z-qnx800-aarch64le`, with the changelog section as

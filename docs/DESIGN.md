@@ -29,9 +29,10 @@ the hardware, QNX and Wi-Fi background the code relies on.
   completion can't end the wait. A request that timed out gets a fresh connection, because its late
   reply would be read as the next answer, and a broken monitor is re-attached
   ([libwpactrl's behaviour](PLATFORM.md#wpa_supplicant-and-libwpactrl)).
-- **No allocation after startup.** The scanner and analyzer contexts are allocated once. The scan
-  loop uses fixed buffers and parses replies in place, and the logger's ring is static, because
-  `malloc()` can block.
+- **No allocation in the scan loop.** The scanner and analyzer contexts are allocated once. The loop
+  uses fixed buffers, parses replies in place and logs into a static ring, because `malloc()` can
+  block. The exception is recovery: `wpa_ctrl_open()` allocates its handle when the scanner opens a
+  new connection after a timeout or a broken monitor.
 
 ## Threads
 
@@ -39,15 +40,15 @@ the hardware, QNX and Wi-Fi background the code relies on.
   wpa_supplicant. The logger's writer (RR 11) does all output. The analyzer (RR 10) scores each
   scan. `main()` only starts them and waits for a signal. The image starts wpa_supplicant at 10r,
   where CPU load slows its replies. At 14r they match idle. Making that chain permanent is #4.
-- **Explicit scheduling.** Each thread is created with `PTHREAD_EXPLICIT_SCHED`, its own policy and
-  priority, and a 64 KB stack, because otherwise it takes its creator's. Priorities above 63 need an
-  ability that `main()` requests first. The logger's writer falls back to default attributes when it
-  can't get its priority, so logging still works without real-time privileges.
+- **Explicit scheduling.** The scanner and analyzer get their own policy and priority, through
+  `PTHREAD_EXPLICIT_SCHED` ([why](PLATFORM.md#qnx-scheduling)), and a 64 KB stack. Their priorities
+  are below the unprivileged cap, so they don't need the ability `main()` requests. The logger's
+  writer uses its own policy and priority with the default stack, and falls back to default
+  attributes when it can't get its priority, so logging still works without real-time privileges.
 - **Startup order.** `main()` blocks SIGINT and SIGTERM before creating any thread, so every thread
-  inherits the mask, then starts the logger, so every later step can log. Next come the abilities,
-  the shared buffer, the scanner's connections (which log wpa_supplicant's `STATUS`, so a down
-  interface shows at once), the country check, the analyzer, and last the scanner and analyzer
-  threads. A failure at any step undoes the steps before it.
+  inherits the mask, then starts the logger, so every later step can log. The scanner logs
+  wpa_supplicant's `STATUS` when it connects, so a down interface shows at startup, and a failure at
+  any step undoes the steps before it.
 - **Signals.** `main()` collects SIGINT and SIGTERM with `sigwait()`, so there's no signal handler
   and none of its restrictions. Both are reset to their default action after blocking, because a
   shell starts a background job with SIGINT ignored, and QNX's `sigwait()` never returns an ignored
@@ -60,11 +61,15 @@ the hardware, QNX and Wi-Fi background the code relies on.
   with no APs still counts, and a failed cycle publishes its reason instead of results. If the
   analyzer misses a publish, it still reports every skipped slot, from the running overrun total.
 - **Stopping.** `main()` cancels and joins the scanner, then the analyzer, then shuts the modules down
-  in reverse order and the logger last, so it writes every queued line and the final `shutdown`
-  event. The threads block only at cancellation points: `poll()`, the schedule's sleep, the
-  requests' `select()` and `pthread_cond_wait()`. Code that must not stop halfway holds cancellation
-  off, such as replacing the control connection. The analyzer, cancelled in `pthread_cond_wait()`,
-  holds the buffer mutex again, so a cleanup handler releases it before `main()` destroys it.
+  in reverse order and the logger last, so it writes every queued line, the final `shutdown` event
+  included unless that's lost ([JSON-OUTPUT.md](JSON-OUTPUT.md#guarantees)). Apart from waits for the
+  buffer and log mutexes, the threads block only at cancellation points: `poll()`, the schedule's
+  sleep, the requests' `select()` and `pthread_cond_wait()`. The log mutex wait is short, except in
+  the logger's synchronous fallback, where it covers another thread's stderr write. Replacing the
+  control connection holds cancellation off, so a cancel can't leave a half-closed handle for shutdown
+  to close again. Re-attaching the monitor doesn't, so a cancel there still can. The analyzer,
+  cancelled in `pthread_cond_wait()`, holds the buffer mutex again, so a cleanup handler releases it
+  before `main()` destroys it.
 
 ## Testing
 
@@ -92,9 +97,9 @@ the hardware, QNX and Wi-Fi background the code relies on.
   it's awake and would need fork gating on a public repo. `scripts/ci-local.sh` builds and runs the
   smoke test when started and posts the results as commit statuses. It's written so a runner on a
   dedicated machine could call it unchanged later.
-- **`main` requires `host` and `qnx/build`**, but not `pi/smoke`, so a merge doesn't wait for the Pi to
-  be plugged in. A run that couldn't be judged posts `error` instead of `failure`, so an unreachable
-  Pi doesn't look like a broken app.
+- **`pi/smoke` isn't required to merge** ([README](../README.md#qnx-build-and-pi-smoke-run-ci-localsh)),
+  so a merge doesn't wait for the Pi to be plugged in. A run that couldn't be judged posts `error`
+  instead of `failure`, so an unreachable Pi doesn't look like a broken app.
 - **Only a fresh capture is judged.** Each Pi run gets its own directory (`WSA_RUN_ID`), the previous
   local capture is removed first, and the remote exit status is kept in an rc file, so a stale or
   partial log can't pass.
@@ -113,8 +118,6 @@ the hardware, QNX and Wi-Fi background the code relies on.
   validated and passed to the app as separate arguments, never through a shell string run as root.
 - **clang-tidy blocks on every enabled check.** Two analyzer checks are off: Annex K buffer functions
   (neither glibc nor QNX has them) and a `va_list` false positive after `va_start`.
-- **The release tag is checked twice** against `project(VERSION)`: by the hosted `version` job, and by
-  `--release` against the build it publishes.
 
 ## Deferred
 

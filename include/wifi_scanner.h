@@ -27,8 +27,6 @@ typedef struct wifi_scanner wifi_scanner_t;
  * @param buffer_cond    Signalled after each cycle.
  *
  * @return The scanner, or NULL on failure (logged).
- *
- * Call it before starting the scanner thread.
  */
 wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
                                   uint32_t period_ms,
@@ -60,14 +58,12 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
 /**
  * @brief Scanner thread entry point. @p arg is the wifi_scanner_t.
  *
- * Once per period_ms slot it:
- *   1. Sends SCAN, and waits for the scan-complete event.
- *   2. Reads SCAN_RESULTS, then the association (STATUS and SIGNAL_POLL).
- *   3. Publishes the results, or the reason a step failed.
- *   4. Sleeps until the next slot. Slots an overrun missed are skipped and
- *      counted.
+ * Each period_ms slot publishes its results, or the reason a step failed.
+ * Slots an overrun missed are skipped and counted.
  *
- * Stop it with pthread_cancel(): every wait is a cancellation point.
+ * Stop it with pthread_cancel(). Every wait but the ones for the buffer and log
+ * mutexes is a cancellation point, and the log mutex wait can be long in the
+ * logger's synchronous fallback.
  */
 void *wifi_scanner_run(void *arg);
 

@@ -69,7 +69,7 @@ channel doesn't match while the Pi is on 5 GHz.
 The QNX Broadcom driver has no `SIGNAL_POLL`, so `rssi` and `linkspeed` are always null there. When
 the scan lists the connected AP, its `ap` line (`own: true`) gives the signal in `dbm`.
 
-With about 150 or more APs nearby, every cycle can end in `SCAN_RESULTS failed`
+With many APs nearby, every cycle can end in `SCAN_RESULTS failed`
 ([why, and a workaround](QNX-TARGET.md#wpa_supplicant)).
 
 `ssid` is wpa_supplicant's escaped text, JSON-escaped on top. It writes a byte it can't print as

@@ -1,5 +1,3 @@
-# Wi-Fi Spectrum Analyzer for QNX Neutrino 8.0 on the Raspberry Pi 4.
-#
 # With cmake/qnx_aarch64.toolchain.cmake (README, "Building") this builds the
 # target binary, wifi_spectrum_analyzer. Without it, it builds only the host
 # unit tests, e.g. cmake -S . -B build/host, or scripts/host-test.sh.
@@ -61,10 +59,12 @@ target_link_libraries(wsa_core PUBLIC Threads::Threads)
 if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     # libwpactrl, from the SDP's "WPA2/WPA3/IEEE 802.1X Supplicant 2.11 for
     # io-sock" package. The Quick Start image doesn't have it, so a static
-    # archive would be preferred, but the SDP ships only
-    # $QNX_TARGET/aarch64le/usr/lib/libwpactrl-2.11.so, which scripts/deploy.sh
-    # copies to the Pi. The header is installed versioned, wpa_ctrl-2.11.h next
-    # to wpa_ctrl-2.10.h, and must match the library, so both are pinned here.
+    # archive would be preferred, but the SDP ships only the shared library in
+    # $QNX_TARGET/aarch64le/usr/lib, which scripts/deploy.sh copies to the Pi.
+    # The header is installed versioned, wpa_ctrl-2.11.h next to
+    # wpa_ctrl-2.10.h, and must match the library. A version change also needs
+    # the 2.11 in src/wifi_scanner.c's include, scripts/deploy.sh and the
+    # warning below.
     set(WPA_SUPPLICANT_VERSION 2.11)
     find_path(WPACTRL_INCLUDE_DIR NAMES wpa_ctrl-${WPA_SUPPLICANT_VERSION}.h)
     if(NOT WPACTRL_INCLUDE_DIR)

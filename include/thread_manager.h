@@ -35,7 +35,7 @@
 #include <pthread.h>
 
 typedef struct {
-    const char *name;              /**< For the log. Must outlive the thread */
+    const char *name;              /**< For the log, until a join succeeds */
     void *(*entry_func)(void *);
     void *entry_arg;
     int   sched_policy;            /**< SCHED_FIFO or SCHED_RR */
@@ -53,16 +53,14 @@ typedef struct {
 int thread_manager_create(managed_thread_t *thread,
                           const thread_config_t *config);
 
-/** Wait for the thread to exit. @return 0 on success, -1 on failure. */
+/** @return 0 on success, -1 on failure. */
 int thread_manager_join(managed_thread_t *thread);
 
 /**
  * @brief Cancel a managed thread and then join it.
  *
- * The join waits until the thread reaches a cancellation point, such as
+ * The join hangs until the thread reaches a cancellation point, such as
  * clock_nanosleep() or pthread_cond_wait().
- *
- * The join hangs if a thread's loop never reaches one.
  *
  * @return 0 on success, -1 on failure.
  */

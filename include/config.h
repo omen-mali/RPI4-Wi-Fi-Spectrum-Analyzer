@@ -36,21 +36,13 @@ typedef enum {
     BAND_COUNT   = 3
 } wifi_band_t;
 
-/*
- * 2.4 GHz channels are 5 MHz apart but about 22 MHz wide, so only 1, 6 and 11
- * don't overlap. Channel 14 (2484 MHz) is for Japan only.
- *
- * 5 GHz channels are 20 MHz apart and don't overlap at 20 MHz width. Radar or
- * the regulatory domain can rule out the DFS channels (52-144).
- */
-
 #define MAX_CHANNELS_2_4GHZ    14
 #define MAX_CHANNELS_5GHZ      25
 #define MAX_CHANNELS_TOTAL     (MAX_CHANNELS_2_4GHZ + MAX_CHANNELS_5GHZ)
 
 typedef struct {
-    uint8_t  channel_number;    /**< e.g. 1, 6, 36, 149 */
-    uint16_t center_freq_mhz;  /**< e.g. 2412, 5180 */
+    uint8_t  channel_number;
+    uint16_t center_freq_mhz;
     wifi_band_t band;
 } channel_info_t;
 
@@ -58,7 +50,6 @@ typedef struct {
  * Scan Result Structures
  * ========================================================================= */
 
-/** APs kept per scan. */
 #define MAX_SCAN_RESULTS  128
 
 /** The IEEE 802.11 limit of 32 bytes, plus the NUL. */
@@ -172,11 +163,7 @@ typedef struct {
 #define WAKE_TOLERANCE_NS_DEFAULT 0u
 #define WAKE_TOLERANCE_NS_MAX     999999u
 
-/**
- * wpa_supplicant has one control socket per interface (-i), named after it, in
- * its ctrl_interface directory: /var/run/wpa_supplicant/bcm0. Both values match
- * the QNX Quick Start image for the RPi4.
- */
+/** The directory and interface (-i) defaults match the QNX Quick Start image. */
 #define WPA_CTRL_DIR          "/var/run/wpa_supplicant"
 #define WIFI_IFACE_DEFAULT    "bcm0"
 
@@ -194,9 +181,8 @@ typedef struct {
 #define WIFI_COUNTRY_DEFAULT  "CA"
 
 /**
- * Thread priorities. On QNX they run from 1 to 255, and an unprivileged process
- * is capped at 63. The scanner does time-critical I/O, while the analyzer only
- * computes, so it runs lower.
+ * Thread priorities (QNX's range: docs/PLATFORM.md). The scanner does
+ * time-critical I/O, while the analyzer only computes, so it runs lower.
  */
 #define SCANNER_THREAD_PRIORITY   15
 #define ANALYZER_THREAD_PRIORITY  10
@@ -219,7 +205,6 @@ typedef enum {
     LOG_ERROR = 3
 } log_level_t;
 
-/** Messages below this level aren't logged. */
 #ifndef LOG_MIN_LEVEL   /* the host tests build one copy with LOG_WARN */
 #define LOG_MIN_LEVEL  LOG_DEBUG
 #endif

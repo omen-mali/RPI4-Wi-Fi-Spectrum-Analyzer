@@ -18,7 +18,6 @@
 static unsigned long test_checks_;
 static unsigned long test_failures_;
 
-/** Record one check, and print the location and detail if it failed. */
 #define TEST_RECORD_(ok, ...)                                         \
     do {                                                              \
         test_checks_++;                                               \

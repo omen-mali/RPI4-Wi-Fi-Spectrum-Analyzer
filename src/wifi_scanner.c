@@ -98,7 +98,6 @@ int              wpa_ctrl_get_fd(struct wpa_ctrl *ctrl);
  */
 #define WPA_REPLY_BUF_SIZE        4096
 
-/** A reply at least this long is assumed cut. */
 #define WPA_REPLY_TRUNC_THRESHOLD (WPA_REPLY_BUF_SIZE - 128)
 
 struct wifi_scanner {
@@ -190,8 +189,9 @@ static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
 /**
  * @brief Replace the control connection (closed first, if any).
  *
- * Cancellation is held off throughout: a cancel inside close or open would
- * leave ctrl_conn pointing at a freed handle, which shutdown closes again.
+ * Cancellation is held off throughout: a cancel inside close would leave
+ * ctrl_conn on a half-closed handle for shutdown to close again, and one inside
+ * open would leak the new handle.
  * @return 0, or -1 with errno set and ctrl_conn NULL.
  */
 static int reopen_ctrl(wifi_scanner_t *scanner)
@@ -243,8 +243,6 @@ static int send_command(wifi_scanner_t *scanner, const char *cmd,
 }
 
 /**
- * @brief Replace the monitor connection.
- *
  * wpa_supplicant silently detaches a monitor whose socket buffer overflows,
  * for example with events that pile up while the scanner sleeps. From then on
  * wpa_ctrl_pending() returns -1, and only a new connection helps.

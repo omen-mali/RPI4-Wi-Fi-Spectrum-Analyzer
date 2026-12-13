@@ -44,7 +44,6 @@ static void rig_run(void)
                                  rig.scanner) == 0;
 }
 
-/** Init the scanner on a fresh rig, and start its thread if @p run. */
 static int rig_start(int run)
 {
     memset(&rig, 0, sizeof(rig));

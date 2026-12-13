@@ -16,10 +16,7 @@
 #include <math.h>
 #include <pthread.h>
 
-/* =========================================================================
- * Scoring Weights
- * ========================================================================= */
-
+/* Starting values, not tuned against measurements. */
 #define W_AP_COUNT         50.0f    /* fewer APs on the channel */
 #define W_SIGNAL_STRENGTH  30.0f    /* weaker APs on the channel */
 #define W_OVERLAP_PENALTY  10.0f    /* 2.4 GHz: per AP on an overlapping channel */
@@ -169,8 +166,7 @@ static int is_non_dfs_5ghz(uint8_t channel)
  * @brief Overlap penalty for a 2.4 GHz channel, before W_OVERLAP_PENALTY.
  *
  * Channels are 5 MHz apart but about 22 MHz wide, so channel N overlaps N-4 to
- * N+4. Each AP there, except the connected AP's router, adds
- * (5 - distance) / 5. APs on channel N itself count in ap_count instead.
+ * N+4. APs on channel N itself count in ap_count instead.
  */
 static float compute_overlap_penalty(uint8_t target_channel,
                                      const scan_buffer_t *scan_data)
@@ -198,13 +194,6 @@ static float compute_overlap_penalty(uint8_t target_channel,
     return penalty;
 }
 
-/**
- * @brief Set each channel's score.
- *
- *   W_AP_COUNT / (1 + ap_count) + W_SIGNAL_STRENGTH / (1 + |avg_signal_dbm|)
- *     2.4 GHz: - W_OVERLAP_PENALTY * overlap, + W_NON_OVERLAP_BONUS on 1, 6, 11
- *     5 GHz:   + W_NON_DFS_BONUS outside 52-144
- */
 static void score_channels(channel_metric_t *metrics, size_t channel_count,
                            const scan_buffer_t *scan_data)
 {
@@ -327,8 +316,8 @@ void *channel_analyzer_run(void *arg)
 
     while (analyzer->running) {
 
-        /* The scanner stamps every publish, so an unchanged timestamp means
-           nothing new. A scan that finds no APs is still new. */
+        /* The scanner stamps every publish, never with 0, so an unchanged
+           timestamp means nothing new. A scan that finds no APs is still new. */
         scan_buffer_t local_copy;
 
         pthread_mutex_lock(analyzer->buffer_mutex);

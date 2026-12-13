@@ -1,5 +1,3 @@
-"""Tests for scripts/anonymize.py."""
-
 import json
 import os
 import re

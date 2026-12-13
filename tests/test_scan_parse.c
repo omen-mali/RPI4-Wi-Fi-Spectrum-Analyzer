@@ -145,7 +145,6 @@ static void parse_status_text(const char *text, link_info_t *link)
     scan_parse_status(r.text, link);
 }
 
-/** The SSID stored for a SCAN_RESULTS row whose SSID column is @p ssid. */
 static const char *parsed_row_ssid(const char *ssid)
 {
     reply_t r;

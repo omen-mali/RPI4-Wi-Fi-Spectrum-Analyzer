@@ -355,11 +355,11 @@ void logger_log(log_level_t level, const char *file, int line,
         return;
     }
 
-    /* Taken at call time, so it shows when the event happened. */
+    /* Taken at call time, so it shows when the event happened. It's wall-clock
+       time, so an interval across a clock step is wrong. */
     clock_gettime(CLOCK_REALTIME, &ts);
     localtime_r(&ts.tv_sec, &tm_buf);
 
-    /* Log only the basename of __FILE__, with '/' or '\\' separators. */
     {
         const char *slash = strrchr(file, '/');
         const char *bslash = strrchr(file, '\\');

@@ -1,5 +1,3 @@
-"""Tests for scripts/analyze-timing.py."""
-
 import json
 import os
 import subprocess

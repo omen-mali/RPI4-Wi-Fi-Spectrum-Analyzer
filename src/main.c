@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #ifdef __QNX__
-#include <sys/procmgr.h>   /* procmgr_ability() */
+#include <sys/procmgr.h>
 #endif
 
 /* =========================================================================
@@ -38,7 +38,8 @@ static scan_buffer_t   shared_scan_buffer;   /* guarded by scan_buffer_mutex */
 static pthread_mutex_t scan_buffer_mutex;
 static pthread_cond_t  scan_buffer_cond;     /* signalled after each scan cycle */
 
-/** The mutex inherits priority, so the analyzer can't hold up the scanner. */
+/** The mutex inherits priority, so the scanner waits only for the analyzer's
+    short copy. */
 static int init_shared_resources(void)
 {
     pthread_mutexattr_t mutex_attr;
@@ -86,7 +87,7 @@ static void cleanup_shared_resources(void)
 /**
  * @brief Request the abilities for high priorities and direct I/O.
  *
- * QNX caps an unprivileged process at priority 63. A refusal is only logged.
+ * A refusal is only logged.
  *
  * @return Always 0.
  */
@@ -166,8 +167,6 @@ static void print_usage(const char *prog)
 }
 
 /**
- * @brief Parse argv. Options that aren't given get their defaults.
- *
  * @param[out] ctrl_path  "<WPA_CTRL_DIR>/<iface>".
  * @param[out] json_out   1 with -j, 2 with -J, else 0.
  * @return 0 to continue, 1 if help was printed, -1 on invalid arguments.

@@ -73,7 +73,6 @@ class Mapper:
             2 + 4 * k, n >> 12, (n >> 4) & 0xFF, (n & 0xF) << 4 | (o[5] & 0xF))
 
     def ssid(self, value):
-        """net-NN for value. An empty (hidden) SSID stays empty."""
         return "net-%02d" % first_seen(self.ssids, value) if value else ""
 
     def uuid(self, value):
@@ -102,7 +101,7 @@ def join_lines(pairs):
 
 
 def anonymize_scan(text, mapper):
-    """Anonymize SCAN_RESULTS text. The header line is kept as is."""
+    """Keeps the header line as is."""
     lines = split_lines(text)
     out = lines[:1]
     for line, ending in lines[1:]:

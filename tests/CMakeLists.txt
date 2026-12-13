@@ -26,8 +26,8 @@ set(FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 # Link-time fake of libwpactrl (fakes/fake_wpa_ctrl.h). It links wsa_core for
 # the core's compile flags (POSIX level, threads, sanitizer) and ts_add_ms().
 # wsa_add_test lists wsa_core before the fake, so the core's wpa_ctrl_* calls
-# resolve into the fake, which the wsa_core CMake adds after the fake resolves
-# the fake's ts_add_ms() call.
+# resolve into the fake. CMake repeats wsa_core after the fake, as the fake's
+# own dependency, and that copy resolves the fake's ts_add_ms() call.
 add_library(fake_wpa_ctrl STATIC fakes/fake_wpa_ctrl.c)
 target_include_directories(fake_wpa_ctrl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fakes)
 target_compile_definitions(fake_wpa_ctrl PRIVATE FIXTURE_DIR="${FIXTURE_DIR}")
@@ -48,6 +48,7 @@ wsa_add_test(test_regdomain)
 wsa_add_test(test_channel_analyzer)
 wsa_add_test(test_scan_parse)
 wsa_add_test(test_schedule)
+wsa_add_test(test_events)
 
 # The scanner test compiles its own wifi_scanner.c with a 300 ms scan-event
 # timeout, so timeouts are tested in well under a second. Its object file
@@ -57,6 +58,16 @@ wsa_add_test(test_scanner ${CMAKE_SOURCE_DIR}/src/wifi_scanner.c)
 target_compile_definitions(test_scanner PRIVATE SCAN_COMPLETE_TIMEOUT_MS=300)
 
 wsa_add_test(test_logger)
+wsa_add_test(test_logger_events)
+# A sink-error handler run under the ring mutex deadlocks, so fail instead of hanging.
+set_tests_properties(test_logger_events PROPERTIES TIMEOUT 60)
+
+wsa_add_test(test_main ${CMAKE_SOURCE_DIR}/src/main.c)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/main.c PROPERTIES
+    COMPILE_DEFINITIONS main=analyzer_main)
+target_link_options(test_main PRIVATE
+    -Wl,--wrap=thread_manager_create -Wl,--wrap=logger_events_enable)
+set_tests_properties(test_main PROPERTIES TIMEOUT 120)
 
 # The level filter is compile-time (LOG_MIN_LEVEL), so this test builds its
 # own logger.c with LOG_WARN.

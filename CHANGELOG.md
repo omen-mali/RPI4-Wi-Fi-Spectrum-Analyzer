@@ -8,6 +8,27 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-13
+
+### Added
+- `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
+  `scan_failed` event with the reason when a cycle gets no results. `-J` does the same, but if that
+  output fails it warns and keeps scanning without it.
+- `scripts/anonymize.py jsonl` anonymizes `-j` captures. Every mode now keeps which addresses
+  share a 16-address block, so anonymized captures still show which networks share a router.
+
+### Changed
+- **Breaking:** The AP the Pi is connected to, and networks that appear to share its router (a guest
+  network, the router's other band), are left out of each channel's AP count and score, so the same
+  scan can recommend a different channel. No setup changes are needed.
+
+### Fixed
+- `slay -s SIGINT` stops an analyzer that a shell script started in the background, where SIGINT
+  starts out ignored.
+- A failed monitor re-attach no longer crashes the next scan cycle.
+- A refused `SCAN_RESULTS` request counts as a failed scan, not as a scan that found no APs.
+- After a request times out, its late reply is no longer read as the answer to the next request.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed
@@ -17,10 +38,13 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ## [1.0.0] - 2026-12-06
 
 Adds host tests, hosted CI and a local QNX build and Pi smoke run, and makes the scanner fixed-rate
-with an asynchronous logger. Breaking for 0.2.0 users: scans now start every `-p` milliseconds
-(default 10 s, SCAN to SCAN) instead of 5 s after the previous scan ended, the logger drops lines
-rather than block when its ring is full, and `deploy.sh` and `measure-timing.sh` have no built-in
-Pi: provide it on the command line or as `WSA_PI` in `local.env`.
+with an asynchronous logger. Breaking for 0.2.0 users:
+
+- Scans start every `-p` milliseconds (default 10 s, SCAN to SCAN) instead of 5 s after the previous
+  scan ended.
+- The logger drops lines rather than block when its ring is full.
+- `deploy.sh` and `measure-timing.sh` have no built-in Pi. Give it on the command line or as `WSA_PI`
+  in `local.env`.
 
 ### Added
 - The project is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`). The README's License
@@ -32,10 +56,10 @@ Pi: provide it on the command line or as `WSA_PI` in `local.env`.
   cap), the channel analyzer, the fixed-rate schedule, the scanner's cycle (timeouts, `FAIL-BUSY`,
   monitor re-attach) and the logger (format, order, overflow accounting, shutdown flush, level filter).
 - Hosted CI on GitHub Actions: gcc and clang builds, ASan+UBSan and TSan, cppcheck, clang-tidy,
-  shellcheck, the Python tests and a tag/version check, summarized by one required `host` check;
-  CodeQL and Dependabot.
+  shellcheck, the Python tests and a tag/version check, summarized by one required `host` check.
+  CodeQL and Dependabot run too.
 - `scripts/ci-local.sh`: builds the QNX binary and runs a smoke test on the Pi, posting `qnx/build`
-  and `pi/smoke` commit statuses; `--release` attaches the binary and the QNX demonstration EULA
+  and `pi/smoke` commit statuses. `--release` attaches the binary and the QNX demonstration EULA
   to a tagged GitHub Release, and `--dry-run` does it all without posting or publishing.
 - `scripts/smoke-check.py` (smoke-run verdict), `scripts/anonymize.py` (anonymizes captures for
   fixtures) and `analyze-timing.py --json`.
@@ -47,7 +71,7 @@ Pi: provide it on the command line or as `WSA_PI` in `local.env`.
 ### Changed
 - Scanner: scans run on a fixed-rate schedule (absolute wake times, skipped slots counted on
   overrun), scan completion is event-driven, and the wake timer can be high-resolution (f7d2956).
-- Logger: an asynchronous ring buffer with a dedicated writer thread; when the ring is full, new
+- Logger: an asynchronous ring buffer with a dedicated writer thread. When the ring is full, new
   lines are dropped and counted rather than making the real-time threads wait (62137dc).
 - Scan parsing, the schedule maths and one analysis pass are separate, testable units
   (`scan_parse.c`, `schedule.c`, `channel_analyzer_analyze()`).
@@ -83,7 +107,7 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 - The README is rewritten for the Quick Start image.
 
 ### Fixed
-- The analyzer thread no longer re-analyzes the same scan in a busy loop, and instead waits for a new scan.
+- The analyzer thread waits for a new scan instead of re-analyzing the same one in a busy loop.
 - Scan results are parsed in place, with no allocation per scan (the old parser leaked) and with
   empty fields kept, so hidden SSIDs no longer crash the parse. They're parsed into a staging buffer
   and copied in under the lock, which keeps the critical section short.
@@ -91,7 +115,8 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/releases/tag/v0.2.0

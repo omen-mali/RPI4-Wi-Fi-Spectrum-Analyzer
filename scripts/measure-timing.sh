@@ -15,7 +15,7 @@
 # Results: build/measurements/<run>/ (+ summary.txt), or the directory
 # named by MEASURE_LOCAL_DIR if set. Only this run's remote directory is
 # fetched. Exits non-zero when the remote capture failed, the fetch failed or
-# no phase log came back; whatever was captured is fetched first.
+# no phase log came back. Whatever was captured is fetched first.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

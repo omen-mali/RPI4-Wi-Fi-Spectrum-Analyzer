@@ -44,7 +44,7 @@ static long reported_drops(const char *log)
     return dropped;
 }
 
-#define ORDER_LINES 1000   /* more than LOG_RING_ENTRIES, so drops may happen */
+#define ORDER_LINES (4 * LOG_RING_ENTRIES)
 
 static void test_order_preserved(void)
 {

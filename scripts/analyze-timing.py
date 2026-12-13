@@ -9,9 +9,9 @@ carries +/-1 ms of quantization (plus the cost of the log call itself).
 Per scan cycle the scanner logs, in order:
   A  Sending wpa_supplicant command: SCAN
   B  SCAN accepted
-  C  Monitor event: <3>CTRL-EVENT-SCAN-RESULTS   (poll() on the monitor socket;
+  C  Monitor event: <3>CTRL-EVENT-SCAN-RESULTS   (poll() on the monitor socket,
                                                   older builds: 100 ms polling)
-  D  Scan complete: N APs found                  (published; then sleeps)
+  D  Scan complete: N APs found                  (published, then sleeps)
   E  Analysis complete: ...                      (analyzer thread)
 
 Metrics:
@@ -22,14 +22,16 @@ Metrics:
                     relative-sleep builds: A[i+1] - D[i] - 5000 ms proxy
   schedule error    fixed-rate builds: A[i] - (A[0] + i * period)  (drift)
   cmd round trip    B - A
-  scan duration     C - B   (firmware scan; + up to 100 ms with older polling)
-  event->publish    D - C   (SCAN_RESULTS request + parse + publish)
+  scan duration     C - B   (firmware scan, + up to 100 ms with older polling)
+  event->publish    D - C   (SCAN_RESULTS request + parse + publish, and the
+                            STATUS and SIGNAL_POLL requests in builds with -j,
+                            so don't compare it with older builds)
   publish->analysis E - D   (cond-var hand-off to the RR analyzer thread)
 
 --json prints one JSON object keyed by log path instead of the tables. Each
 value has cycles (SCAN requests, A), completed (published scans, D),
-wake_samples (logged "Wake lateness" lines; 0 means wake latency is the
-relative-sleep proxy), clean_stop (main.c logged its "stopped
+wake_samples (logged "Wake lateness" lines, where 0 means wake latency is
+the relative-sleep proxy), clean_stop (main.c logged its "stopped
 (exit_code=0)" banner), period_ms (null for relative-sleep builds),
 overruns, warn, error, max_aps (largest N in "Scan complete: N APs found",
 or 0) and metrics:

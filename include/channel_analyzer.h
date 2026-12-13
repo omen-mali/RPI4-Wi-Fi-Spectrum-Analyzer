@@ -1,21 +1,6 @@
 /**
  * @file channel_analyzer.h
- * @brief Channel analysis module API.
- *
- * This module consumes the raw scan results produced by the Wi-Fi scanner
- * and computes per-channel metrics to determine the optimal channel for
- * each band (2.4 GHz and 5 GHz).
- *
- * Design:
- *   The analyzer runs in its own thread, sleeping on a condition variable
- *   until the scanner signals that new data is available. It then reads
- *   the shared scan buffer under a mutex lock, performs analysis, and
- *   outputs the results.
- *
- * API usage pattern:
- *   1. Call channel_analyzer_init() once at startup.
- *   2. Pass channel_analyzer_run() to pthread_create() as the thread entry.
- *   3. On shutdown, call channel_analyzer_shutdown().
+ * @brief Scores every allowed channel from each scan and picks the best per band.
  */
 
 #ifndef WIFI_SPECTRUM_CHANNEL_ANALYZER_H
@@ -25,21 +10,14 @@
 #include "regdomain.h"
 #include <pthread.h>
 
-/**
- * @brief Opaque analyzer context.
- */
 typedef struct channel_analyzer channel_analyzer_t;
 
 /**
- * @brief Initialize the channel analyzer module.
+ * @param regdomain      Only channels it permits are analyzed and recommended.
+ * @param shared_buffer  Read only, under @p buffer_mutex.
+ * @param buffer_cond    Signalled by the scanner after each cycle.
  *
- * @param regdomain      Regulatory domain; only channels it permits are
- *                       analyzed and recommended (see regdomain_lookup()).
- * @param shared_buffer  Pointer to the shared scan results buffer (read-only).
- * @param buffer_mutex   Pointer to the mutex protecting the shared buffer.
- * @param buffer_cond    Pointer to the condition variable signaled on new data.
- *
- * @return Pointer to an allocated analyzer context, or NULL on failure.
+ * @return The analyzer, or NULL on failure (logged).
  */
 channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
                                           scan_buffer_t *shared_buffer,
@@ -49,49 +27,31 @@ channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
 /**
  * @brief Analyze one scan: per-channel metrics, scores and best channels.
  *
- * Zeroes *out, then fills it for the channels the regulatory domain
- * permits. Pure computation: it doesn't lock, block or log, so it's safe
- * from any thread. channel_analyzer_run() calls it for each new scan.
+ * Pure computation: it doesn't lock, block or log, so it's safe from any
+ * thread.
  *
- * @param regdomain  Regulatory domain filter (NULL means the world domain).
- * @param scan       The scan results to analyze.
- * @param out        Output: the analysis result.
+ * @param regdomain  NULL means the world domain.
  */
 void channel_analyzer_analyze(const regdomain_t *regdomain,
                               const scan_buffer_t *scan,
                               analysis_result_t *out);
 
 /**
- * @brief Analyzer thread entry point.
+ * @brief Analyzer thread entry point. @p arg is the channel_analyzer_t.
  *
- * Waits on the condition variable for new scan data, then performs
- * channel analysis and logs/outputs the optimal channel recommendations.
- *
- * @param arg  Pointer to the channel_analyzer_t context (cast from void*).
- * @return NULL (thread return value).
+ * Analyzes each new scan, then logs the result and sends its -j events.
  */
 void *channel_analyzer_run(void *arg);
 
 /**
- * @brief Retrieve the latest analysis results.
+ * @brief Copy the latest result. Safe from any thread.
  *
- * Thread-safe. Copies the most recent analysis_result_t into the
- * caller-provided output buffer.
- *
- * @param analyzer  The analyzer context.
- * @param out       Output buffer for the analysis results.
- * @return 0 on success, -1 if no analysis has been performed yet.
+ * @return 0 on success, -1 if nothing has been analyzed yet.
  */
 int channel_analyzer_get_results(channel_analyzer_t *analyzer,
                                  analysis_result_t *out);
 
-/**
- * @brief Shut down the analyzer and release resources.
- *
- * The analyzer thread should be cancelled/joined before calling this.
- *
- * @param analyzer  The analyzer context to destroy.
- */
+/** Free @p analyzer. Join its thread first. */
 void channel_analyzer_shutdown(channel_analyzer_t *analyzer);
 
 #endif /* WIFI_SPECTRUM_CHANNEL_ANALYZER_H */

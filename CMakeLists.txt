@@ -1,29 +1,11 @@
-# =============================================================================
-# Wi-Fi Spectrum Analyzer - QNX RTOS Application
-# Target: Raspberry Pi 4 (BCM2711, aarch64) running QNX Neutrino 8.0
-# =============================================================================
-#
-# Build instructions:
-#   1. Source QNX SDP environment:
-#        source <SDP_PATH>/qnxsdp-env.sh
-#
-#   2. Configure with the QNX toolchain file:
-#        mkdir build && cd build
-#        cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/qnx_aarch64.toolchain.cmake
-#
-#   3. Build:
-#        cmake --build .
-#
-# The output binary "wifi_spectrum_analyzer" is deployed to the Raspberry Pi.
-#
-# Host unit tests (Linux): any configure without the QNX toolchain builds
-# only the tests, e.g. cmake -S . -B build/host, or use scripts/host-test.sh.
-# =============================================================================
+# With cmake/qnx_aarch64.toolchain.cmake (README, "Building") this builds the
+# target binary, wifi_spectrum_analyzer. Without it, it builds only the host
+# unit tests, e.g. cmake -S . -B build/host, or scripts/host-test.sh.
 
 cmake_minimum_required(VERSION 3.20)
 
 project(wifi_spectrum_analyzer
-    VERSION   1.0.1
+    VERSION   2.0.0
     LANGUAGES C
     DESCRIPTION "QNX RTOS Wi-Fi Spectrum Analyzer for Raspberry Pi 4"
 )
@@ -35,8 +17,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# Best practice: enable strict warnings during development.
-# -Wall -Wextra catch common issues; -Werror can be enabled once code is stable.
+# Strict warnings. -Werror can wait until the code is stable.
 add_compile_options(
     -Wall
     -Wextra
@@ -57,6 +38,7 @@ add_library(wsa_core STATIC
     src/scan_parse.c
     src/schedule.c
     src/channel_analyzer.c
+    src/events.c
     src/thread_manager.c
     src/logger.c
     src/regdomain.c
@@ -69,31 +51,20 @@ target_compile_definitions(wsa_core PUBLIC
     APP_VERSION="${PROJECT_VERSION}"
 )
 
-# Threads: on QNX Neutrino pthreads are part of libc and qcc links them
-# implicitly. find_package(Threads) handles this portably (no-op on QNX,
-# adds -lpthread on Linux, etc.).
+# QNX has pthreads in libc, so this adds nothing there and -lpthread elsewhere.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(wsa_core PUBLIC Threads::Threads)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
-    # wpa_supplicant control-interface library (QNX SDP 8.0 "WPA2/WPA3/IEEE
-    # 802.1X Supplicant 2.11 for io-sock" package).
-    #
-    # The SDP documents this as a shared library (libwpactrl-<ver>.so). The
-    # QNX 8.0.5 Quick Start image for the RPi4 ships wpa_supplicant-2.11 but its
-    # image manifest has no libwpactrl, so a dynamically linked binary may fail to
-    # load on the target. Prefer a static archive if the SDP has one. Otherwise
-    # link the .so and copy libwpactrl-2.11.so.1 to the target (e.g. ~/lib with
-    # LD_LIBRARY_PATH=$HOME/lib), unless `ls /usr/lib | grep wpactrl` on the Pi
-    # shows it is already there.
-    # The SDP installs the header VERSIONED, next to other versions:
-    #   $QNX_TARGET/usr/include/wpa_ctrl-2.11.h   (also wpa_ctrl-2.10.h)
-    # and the library under the arch dir:
-    #   $QNX_TARGET/aarch64le/usr/lib/libwpactrl-2.11.so -> .so.1   (no static .a)
-    # There's no plain wpa_ctrl.h. The header version must match the library, so
-    # both are pinned to WPA_SUPPLICANT_VERSION. wifi_scanner.c includes
-    # <wpa_ctrl-2.11.h>.
+    # libwpactrl, from the SDP's "WPA2/WPA3/IEEE 802.1X Supplicant 2.11 for
+    # io-sock" package. The Quick Start image doesn't have it, so a static
+    # archive would be preferred, but the SDP ships only the shared library in
+    # $QNX_TARGET/aarch64le/usr/lib, which scripts/deploy.sh copies to the Pi.
+    # The header is installed versioned, wpa_ctrl-2.11.h next to
+    # wpa_ctrl-2.10.h, and must match the library. A version change also needs
+    # the 2.11 in src/wifi_scanner.c's include, scripts/deploy.sh and the
+    # warning below.
     set(WPA_SUPPLICANT_VERSION 2.11)
     find_path(WPACTRL_INCLUDE_DIR NAMES wpa_ctrl-${WPA_SUPPLICANT_VERSION}.h)
     if(NOT WPACTRL_INCLUDE_DIR)
@@ -129,11 +100,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     # ---------------------------------------------------------------------------
     add_executable(${PROJECT_NAME} src/main.c)
 
-    # Libraries required on QNX Neutrino:
-    #   - wsa_core         : everything but main.c (brings Threads::Threads)
-    #   - WPACTRL_LIBRARY  : wpa_supplicant control interface (see above)
-    #   - socket           : BSD socket API used by wpa_ctrl; must follow it when
-    #                        wpactrl is a static archive
+    # libsocket has the BSD socket API that wpa_ctrl uses, so it must come after
+    # a static libwpactrl.
     target_link_libraries(${PROJECT_NAME} PRIVATE
         wsa_core
         ${WPACTRL_LIBRARY}

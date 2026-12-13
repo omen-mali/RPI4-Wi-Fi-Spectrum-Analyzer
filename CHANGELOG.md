@@ -8,6 +8,8 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-13
+
 ### Added
 - `-j` writes JSON events to stdout for UIs and scripts (`docs/JSON-OUTPUT.md`), including a
   `scan_failed` event with the reason when a cycle gets no results. `-J` does the same, but if that
@@ -113,7 +115,8 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/releases/tag/v0.2.0

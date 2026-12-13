@@ -1,6 +1,6 @@
 /**
  * @file test_scan_parse.c
- * @brief SCAN_RESULTS parsing and frequency mapping (scan_parse.c).
+ * @brief Reply parsing, frequency mapping and router matching (scan_parse.c).
  */
 
 #include "scan_parse.h"
@@ -85,7 +85,7 @@ static void test_parse_unknown_freq(void)
 
 static void test_parse_truncated_4096(void)
 {
-    /* A reply cut at the server's 4096-byte buffer (4095 bytes + NUL) in
+    /* A reply cut at the scanner's 4096-byte buffer (4095 bytes + NUL) in
        the middle of a row. */
     reply_t r;
     load(&r, "truncated-4096.txt");
@@ -145,7 +145,6 @@ static void parse_status_text(const char *text, link_info_t *link)
     scan_parse_status(r.text, link);
 }
 
-/** Parse one SCAN_RESULTS row whose SSID column is @p ssid; return its stored SSID. */
 static const char *parsed_row_ssid(const char *ssid)
 {
     reply_t r;

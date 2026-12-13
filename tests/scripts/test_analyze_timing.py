@@ -1,5 +1,3 @@
-"""Tests for scripts/analyze-timing.py (run: python3 -m unittest discover -s tests/scripts)."""
-
 import json
 import os
 import subprocess

@@ -152,7 +152,6 @@ static void connect_to(scan_buffer_t *s, const char *bssid, uint16_t freq)
     snprintf(s->link.bssid, sizeof(s->link.bssid), "%s", bssid);
 }
 
-/** Every channel's count and score match, and so do the best channels. */
 static void check_same_result(const analysis_result_t *got, const analysis_result_t *want)
 {
     CHECK_EQ_INT(got->channel_count, want->channel_count);
@@ -423,7 +422,6 @@ static int arig_start(void)
     return 0;
 }
 
-/** Stop the rig and return its captured log. */
 static const char *arig_stop(void)
 {
     const char *log;

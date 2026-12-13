@@ -12,7 +12,7 @@ if [ ! -d "${HOME}/.qnx/license" ]; then
     echo "         Mount it, e.g. -v \$HOME/.qnx:${HOME}/.qnx" >&2
 fi
 
-# qnxsdp-env.sh must be sourced from bash; it sets QNX_HOST/QNX_TARGET/PATH.
+# qnxsdp-env.sh must be sourced from bash. It sets QNX_HOST, QNX_TARGET and PATH.
 # shellcheck disable=SC1091
 source "${QNX_SDP}/qnxsdp-env.sh" >/dev/null
 

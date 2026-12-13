@@ -1,4 +1,4 @@
-"""Tests for the timing scripts' argument handling (run: python3 -m unittest discover -s tests/scripts).
+"""Tests for the timing scripts' argument handling.
 
 measure-remote.sh runs on the Pi as root's launcher: its tests run the real
 script under sh with a stub sudo that records every command it's given
@@ -89,7 +89,7 @@ class ScriptTest(unittest.TestCase):
 
     def run_script(self, argv, **env_extra):
         """Run argv with the stubs first on PATH, HOME in the temp dir and the
-        empty settings file; return (exit code, combined output)."""
+        empty settings file, and return (exit code, combined output)."""
         env = clean_env()
         env.update({"PATH": self.stubs + os.pathsep + env["PATH"], "HOME": self.home,
                     "STUB_LOG": self.logs, "WSA_LOCAL_ENV": self.settings_file})
@@ -129,7 +129,7 @@ class MeasureRemoteTest(ScriptTest):
         return calls
 
     def app_launches(self, profile="smoke", **env):
-        """Run measure-remote.sh; return the argument lists the app was given,
+        """Run measure-remote.sh, and return the argument lists the app was given,
         one per phase. Every launch must be "sudo -n <app> ...", and no sudo
         call may run a shell."""
         rc, out = self.run_script(["sh", os.path.join(SCRIPTS, "measure-remote.sh"), "10", "0", profile],
@@ -169,7 +169,7 @@ class MeasureRemoteTest(ScriptTest):
 
 class AppSettingsTest(ScriptTest):
     def settings(self, **env):
-        """Run wsa_app_settings with env; return (exit code, output). A
+        """Run wsa_app_settings with env, and return (exit code, output). A
         non-zero return from the function itself shows as exit code 7."""
         script = '. scripts/local-env.sh; wsa_app_settings || exit 7; echo "$WSA_IFACE|$WSA_COUNTRY"'
         return self.run_script(["bash", "-c", 'REPO="$1"; ' + script, "_", ROOT], **env)
@@ -203,7 +203,6 @@ class HostScriptsTest(ScriptTest):
         self.local = os.path.join(self.dir, "local")
 
     def measure(self, *args, **env):
-        """Run measure-timing.sh u@h args; return (exit code, output)."""
         env.setdefault("STUB_PI_RUN", self.pi_run)
         env.setdefault("MEASURE_LOCAL_DIR", self.local)
         return self.run_script(["bash", os.path.join(SCRIPTS, "measure-timing.sh"), "u@h", *args], **env)

@@ -1,5 +1,3 @@
-"""Tests for scripts/anonymize.py (run: python3 -m unittest discover -s tests/scripts)."""
-
 import json
 import os
 import re
@@ -155,7 +153,7 @@ class AnonymizeScanLineEndingTest(unittest.TestCase):
                                             "02:00:00:00:00:20\t2412\t-41\t[ESS]\tnet-02\r\n")
 
     def test_crlf_hidden_network_stays_hidden(self):
-        # A hidden network's row ends in a tab; with CRLF its SSID field is
+        # A hidden network's row ends in a tab. With CRLF its SSID field is
         # empty, not "\r", and it uses up no number: Office is net-02.
         crlf = (SAMPLE_SCAN + "a4:91:b1:00:12:35\t2412\t-70\t[ESS]\tOffice\n").replace("\n", "\r\n")
         rows = run("scan", crlf).split("\r\n")[1:-1]

@@ -38,14 +38,12 @@ static void deadline_in(struct timespec *t, int ms)
     ts_add_ms(t, (uint32_t)ms);
 }
 
-/** Start the initialized rig's scanner thread. */
 static void rig_run(void)
 {
     rig.started = pthread_create(&rig.thread, NULL, wifi_scanner_run,
                                  rig.scanner) == 0;
 }
 
-/** Init the scanner on a fresh rig; start its thread if @p run. */
 static int rig_start(int run)
 {
     memset(&rig, 0, sizeof(rig));
@@ -108,10 +106,7 @@ static int wait_publish_of(int failed, uint64_t after, int ms, scan_buffer_t *ou
 
 static void rig_stop(void);
 
-/**
- * The rig's first publish, copied to @p out: slot 0's failure, published
- * once (nothing more before slot 1) with the result fields cleared.
- */
+/** Copy the first publish to @p out, and check it's slot 0's failure, published once. */
 static void first_failure(scan_buffer_t *out, int ms)
 {
     scan_buffer_t again;
@@ -241,7 +236,7 @@ static void test_request_timeout(void)
     fake_wpa_set_reply("SCAN", -2, NULL);
     log_capture_begin();
     CHECK_EQ_INT(rig_start(1), 0);
-    /* The first SCAN times out; the next slot (1000 ms later) tries again. */
+    /* The first SCAN times out, and the next slot (1000 ms later) tries again. */
     CHECK_EQ_INT(fake_wpa_wait_calls("SCAN", 2, 2500), 0);
     rig_stop();
     const char *log = log_capture_end();

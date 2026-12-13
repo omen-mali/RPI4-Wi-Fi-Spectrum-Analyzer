@@ -1,22 +1,13 @@
 /**
  * @file logger.h
- * @brief Thread-safe logging utility API.
+ * @brief Asynchronous logging, safe to call from real-time threads.
  *
- * Provides an asynchronous logging facility suitable for use from
- * real-time threads. A call formats the line (timestamped at call time) and
- * copies it into a fixed ring buffer. A dedicated writer thread
- * (LOGGER_WRITER_PRIORITY, SCHED_RR) does all output: log lines to stderr,
- * which on QNX can be redirected to a file or slogger2, and -j event lines to
+ * A call formats and timestamps its line and copies it into a fixed ring. One
+ * writer thread does all the output: log lines to stderr, and -j event lines to
  * their own sink. Callers never block on I/O.
  *
- * Best practices:
- *   - Always use these logging functions instead of raw printf/fprintf.
- *   - The ring mutex uses PTHREAD_PRIO_INHERIT and guards only a memcpy.
- *   - If the ring is full (LOG_RING_ENTRIES), the newest message is dropped
- *     and the drop count is logged. Size the ring for the worst burst.
- *   - Lines longer than LOG_LINE_MAX are truncated with "...".
- *   - In production, raise LOG_MIN_LEVEL to LOG_WARN or LOG_ERROR to
- *     reduce overhead in real-time paths.
+ * If the ring is full, the newest line is dropped and counted. Lines longer than
+ * LOG_LINE_MAX are cut with "...".
  */
 
 #ifndef WIFI_SPECTRUM_LOGGER_H
@@ -27,43 +18,31 @@
 #include <stdio.h>
 
 /**
- * @brief Initialize the logging subsystem.
+ * @brief Start the logger and its writer thread.
  *
- * Must be called once from the main thread before any other logger call,
- * after blocking signals (the writer thread inherits the signal mask).
- * Sets up the ring mutex (PTHREAD_PRIO_INHERIT) and starts the writer
- * thread. If the writer can't be started, logging falls back to
- * synchronous writes.
+ * Call once from the main thread before any other logger call, after blocking
+ * signals (the writer inherits the mask). If the writer can't be started,
+ * logging falls back to synchronous writes.
  *
- * @return 0 on success, -1 on failure (mutex/condvar init failed).
+ * @return 0, or -1 if the mutex or condvar couldn't be set up.
  */
 int logger_init(void);
 
 /**
- * @brief Shut down the logging subsystem.
+ * @brief Write every queued message, then stop the logger.
  *
- * Stops the writer thread after it has written every queued message, then
- * destroys the mutex and condvar. Call during application cleanup after all
- * threads that might log have been joined.
+ * Call after joining every thread that might log.
  */
 void logger_shutdown(void);
 
 /**
- * @brief Log a message at the specified severity level.
+ * @brief Log one line as "[TIMESTAMP] [LEVEL] [file:line] message".
  *
- * Messages below LOG_MIN_LEVEL (defined in config.h) are silently dropped.
- * The output format is:
- *   [TIMESTAMP] [LEVEL] [file:line] message
+ * Use the LOG_* macros below. Lines below LOG_MIN_LEVEL are discarded.
  *
- * This function is thread-safe and doesn't block on I/O (only briefly on the
- * ring mutex). Output order matches call order, except that a line logged by
- * a sink-error handler goes out at once, ahead of the queue.
- *
- * @param level   Severity level (LOG_DEBUG, LOG_INFO, LOG_WARN, LOG_ERROR).
- * @param file    Source file name (use __FILE__).
- * @param line    Source line number (use __LINE__).
- * @param fmt     printf-style format string.
- * @param ...     Format arguments.
+ * Doesn't block on I/O, only briefly on the ring mutex. Output order matches
+ * call order, except that a line logged by a sink-error handler goes out at
+ * once, ahead of the queue.
  */
 void logger_log(log_level_t level, const char *file, int line,
                 const char *fmt, ...)
@@ -72,9 +51,8 @@ void logger_log(log_level_t level, const char *file, int line,
 /**
  * @brief Send events to @p sink, or stop sending them (NULL).
  *
- * Call once, after logger_init(), which starts with events off; switching
- * sinks while events are queued isn't supported. Only the writer thread
- * writes to the sink.
+ * Call once, after logger_init(). Events start off, and switching sinks while
+ * events are queued isn't supported. Only the writer thread writes to the sink.
  *
  * If a write or flush fails, events turn off and @p on_sink_error, if not
  * NULL, is called once from the writer thread, outside the logger's lock,
@@ -99,10 +77,6 @@ int logger_events_enabled(void);
  * event that is queued, or once the ring runs empty.
  */
 void logger_emit_event(const char *line, size_t len);
-
-/* -------------------------------------------------------------------------
- * Convenience macros
- * ------------------------------------------------------------------------- */
 
 /* No named fmt, so LOG_ERR("literal") stays valid ISO C under -Wpedantic. */
 #define LOG_DBG(...) \

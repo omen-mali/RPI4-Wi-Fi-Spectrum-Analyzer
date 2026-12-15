@@ -6,6 +6,7 @@ standard validator still accepts the file.
 
 import json
 import os
+import re
 
 SCHEMA_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "docs", "jsonl.schema.json"))
@@ -129,3 +130,63 @@ def required(schema):
 
 def schema_number(schema):
     return next(iter(schema["$defs"].values()))["properties"]["schema"]["const"]
+
+
+SEPARATOR_CELL = re.compile(r"\s*:?-+:?\s*")
+NAME_CELL = re.compile(r"\s*`([^`]+)`\s*")
+KEY_ITEM = re.compile(r"\s*`([^`]+)`(\s*\u2205)?[^`]*")
+
+
+def cells(line):
+    """A table line's cells, split on unescaped pipes. GFM allows leaving out the outer ones."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return re.split(r"(?<!\\)\|", s)
+
+
+def row_keys(name, cell):
+    """[(key, nullable)] from one row's keys cell, leaving out its prose."""
+    # Parenthesized descriptions and the sentence after a row's last key name other keys.
+    while re.search(r"\([^()]*\)", cell):
+        cell = re.sub(r"\([^()]*\)", "", cell)
+    keys = []
+    for item in cell.split(". ")[0].split(","):
+        m = KEY_ITEM.fullmatch(item)
+        if m:
+            keys.append((m.group(1), m.group(2) is not None))
+        # Backtick-free text after a key continues its description, so it can't hide a key.
+        elif "`" in item or (not keys and item.strip()):
+            raise ValueError("JSON-OUTPUT.md: %s: %r isn't one key and its description"
+                             % (name, item.strip()))
+    return keys
+
+
+def doc_table(markdown):
+    """Event type to [(key, nullable)] from JSON-OUTPUT.md's ## Events table, in row order."""
+    m = re.search(r"^## Events\n(.*?)(?=^## |\Z)", markdown, re.M | re.S)
+    if not m:
+        raise ValueError("JSON-OUTPUT.md: no ## Events section")
+    lines = m.group(1).split("\n")
+    start = next((n for n, line in enumerate(lines)
+                  if "|" in line and [c.strip() for c in cells(line)] == ["type", "keys"]), None)
+    sep = cells(lines[start + 1]) if start is not None and start + 1 < len(lines) else []
+    if len(sep) != 2 or not all(SEPARATOR_CELL.fullmatch(c) for c in sep):
+        raise ValueError("JSON-OUTPUT.md: no | type | keys | table under ## Events")
+    table = {}
+    # A table runs to the next blank line.
+    for line in lines[start + 2:]:
+        if not line.strip():
+            break
+        row = cells(line)
+        name = NAME_CELL.fullmatch(row[0]) if len(row) == 2 and "|" in line else None
+        if not name:
+            raise ValueError("JSON-OUTPUT.md: not a | `type` | keys | row: %s" % line)
+        if name.group(1) in table:
+            raise ValueError("JSON-OUTPUT.md: two rows for %s" % name.group(1))
+        table[name.group(1)] = row_keys(name.group(1), row[1])
+    if not table:
+        raise ValueError("JSON-OUTPUT.md: the ## Events table has no rows")
+    return table

@@ -5,9 +5,10 @@ import os
 import re
 import unittest
 
-from jsonl_schema import DIALECT, SCHEMA_PATH, key_table, load, schema_number
+from jsonl_schema import DIALECT, SCHEMA_PATH, doc_table, key_table, load, schema_number
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DOC = os.path.join(ROOT, "docs", "JSON-OUTPUT.md")
 
 
 def raw():
@@ -76,6 +77,94 @@ class SchemaTest(unittest.TestCase):
              "$defs": {"x": {"type": "object", "properties": props, "required": list(props),
                              "additionalProperties": True}}}
         self.assertEqual(key_table(load(json.dumps(s))), {"x": [("b", "int"), ("a", "str?")]})
+
+
+def md(*rows, header=("| type | keys |", "| --- | --- |")):
+    """A JSON-OUTPUT.md stand-in: an Events section holding these table rows."""
+    return "\n".join(("# JSON output", "", "## Events", "") + header + rows + ("", "## Next", ""))
+
+
+class DocTableTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(DOC, encoding="utf-8") as f:
+            cls.doc = f.read()
+        cls.want = {t: [(k, spec.endswith("?")) for k, spec in keys]
+                    for t, keys in key_table(load()).items()}
+
+    def test_doc_matches_schema(self):
+        self.assertEqual(doc_table(self.doc), self.want)
+
+    def test_doc_drift_caught(self):
+        cases = {
+            "radio_country not null": ("`radio_country`\u2205", "`radio_country`"),
+            "same_router removed": (", `same_router` (bool: `same_radio`, or the router's radio on"
+                                    " the other band)", ""),
+            "freq and ch swapped": ("`freq` (MHz), `ch` (0: unknown frequency)",
+                                    "`ch` (0: unknown frequency), `freq` (MHz)"),
+            "dropped removed": ("| `dropped` | `count` (events lost) |\n", ""),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.doc.count(old), 1)
+                self.assertNotEqual(doc_table(self.doc.replace(old, new)), self.want)
+
+    def test_rows(self):
+        table = doc_table(md("| `e` | `a`, `b`\u2205 (see `c`), `d` \u2205 (x) |",
+                             "|`f`|`exit-signal`|",
+                             " | `g` | `a`: zero on success, nonzero on error |",
+                             "`h` | `a` holds a \\| b |",
+                             "| `i` |  |"))
+        self.assertEqual(table, {"e": [("a", False), ("b", True), ("d", True)],
+                                 "f": [("exit-signal", False)], "g": [("a", False)],
+                                 "h": [("a", False)], "i": []})
+
+    def test_prose_ignored(self):
+        cases = {
+            "trailing sentence": ("| `e` | `a`, `b`\u2205 (dBm). All are null, `c` also |",
+                                  [("a", False), ("b", True)]),
+            "parentheses": ("| `e` | `x` (string, the table `-c` selected), `reason` (string: "
+                            "`SCAN request failed`, `SCAN not accepted`) |",
+                            [("x", False), ("reason", False)]),
+            "nested parentheses": ("| `e` | `band` (`\"2.4\"` (or `\"5\"`)), `dbm` |",
+                                   [("band", False), ("dbm", False)]),
+        }
+        for label, (row, keys) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(doc_table(md(row)), {"e": keys})
+
+    def test_only_the_events_table(self):
+        doc = md("| `e` | `a` |", "", "| `late` | `b` |")
+        self.assertEqual(doc_table(doc), {"e": [("a", False)]})
+
+    def test_bad_tables_rejected(self):
+        no_table = "no | type | keys | table"
+        bad_row = "not a | `type` | keys | row"
+        cases = {
+            "no section": ("# JSON output\n", "no ## Events section"),
+            "no table": ("## Events\n\nNo table yet.\n", no_table),
+            "wrong header": (md("| `e` | `a` |", header=("| kind | keys |", "| --- | --- |")),
+                             no_table),
+            "no separator": (md("| `e` | `a` |", "| `f` | `b` |", header=("| type | keys |",)),
+                             no_table),
+            "separator without hyphens": (md("| `e` | `a` |",
+                                             header=("| type | keys |", "| --- | : |")), no_table),
+            "no rows": (md(), "has no rows"),
+            "unbackticked type": (md("| `e` | `a` |", "| f | `b` |"), bad_row),
+            "third column": (md("| `e` | `a` | `b` |"), bad_row),
+            "prose line in the table": (md("| `e` | `a` |", "Numbers are integers."), bad_row),
+            "keys run together": (md("| `e` | `exit_code` `signal`\u2205 |"), "isn't one key"),
+            "key in prose": (md("| `e` | `skipped`: replaces the old `total` field |"),
+                             "isn't one key"),
+            "prose before the first key": (md("| `e` | then `a` |"), "isn't one key"),
+            "no key at all": (md("| `e` | text only |"), "isn't one key"),
+            "two rows for one event": (md("| `e` | `a`, `b` |", "| `e` | `a` |"), "two rows for e"),
+        }
+        for label, (doc, what) in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(ValueError) as cm:
+                    doc_table(doc)
+                self.assertIn(what, str(cm.exception))
 
 
 if __name__ == "__main__":

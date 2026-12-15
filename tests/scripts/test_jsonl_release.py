@@ -125,11 +125,11 @@ class TableProblemsTest(unittest.TestCase):
         self.assertEqual(table_problems(v2, all_required(v2), self.current), [])
 
     def test_breaks_caught(self):
-        def width(required):
+        def future(required):
             def f(d):
-                d["ap"]["properties"]["width"] = {"type": ["integer", "null"]}
+                d["ap"]["properties"]["future"] = {"type": ["integer", "null"]}
                 if required:
-                    d["ap"]["required"].append("width")
+                    d["ap"]["required"].append("future")
             return f
 
         cases = {
@@ -142,7 +142,7 @@ class TableProblemsTest(unittest.TestCase):
                 dbm={"type": ["integer", "null"]}),
             "ap.dbm number": lambda d: d["ap"]["properties"].update(dbm={"type": "number"}),
             "ap.dbm optional": lambda d: d["ap"]["required"].remove("dbm"),
-            "ap.width": width(True),
+            "ap.future": future(True),
         }
         for label, f in cases.items():
             with self.subTest(label):
@@ -164,13 +164,13 @@ class TableProblemsTest(unittest.TestCase):
                 self.assertIn(where, problems[0])
 
     def test_optional_made_required(self):
-        old = {**self.table, "ap": self.table["ap"] + [("width", "int?")]}
+        old = {**self.table, "ap": self.table["ap"] + [("future", "int?")]}
         req = {**self.req, "ap": set(self.req["ap"])}
-        new = changed(lambda d: (d["ap"]["properties"].update(width={"type": ["integer", "null"]}),
-                                 d["ap"]["required"].append("width")))
+        new = changed(lambda d: (d["ap"]["properties"].update(future={"type": ["integer", "null"]}),
+                                 d["ap"]["required"].append("future")))
         problems = table_problems(old, req, new)
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("ap.width: now required", problems[0])
+        self.assertIn("ap.future: now required", problems[0])
 
     def test_compatible_additions_pass(self):
         def hello(d):
@@ -178,7 +178,7 @@ class TableProblemsTest(unittest.TestCase):
                           "properties": {"schema": {"const": 1}, "type": {"const": "hello"}},
                           "required": ["schema", "type"]}
 
-        for f in (lambda d: d["ap"]["properties"].update(width={"type": ["integer", "null"]}),
+        for f in (lambda d: d["ap"]["properties"].update(future={"type": ["integer", "null"]}),
                   hello):
             self.assertEqual(table_problems(self.table, self.req, changed(f)), [])
 

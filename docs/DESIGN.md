@@ -105,7 +105,8 @@ the hardware, QNX and Wi-Fi background the code relies on.
   partial log can't pass.
 - **Smoke criteria live in `smoke-check.py`**, with tests: enough completed scans for the period the
   app logged (`floor(N * 1000 / P) - 2`), wake latency from logged samples rather than a proxy, a
-  clean shutdown banner and at least one AP. The limits are in `ci-thresholds.env`.
+  clean shutdown banner, at least one AP and a whole `-j` capture. The limits are in
+  `ci-thresholds.env`.
 - **The Pi run has a watchdog.** macOS has no `timeout(1)`, and a hung SSH session would otherwise
   block with no status. The limit is `--seconds` plus `CI_PI_OVERHEAD` (240 s for upload, sudo,
   startup and fetch). `measure-timing.sh` restores wpa_supplicant's priority from an EXIT trap, so a

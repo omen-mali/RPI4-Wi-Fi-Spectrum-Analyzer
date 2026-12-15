@@ -28,12 +28,17 @@ RESTORE = "sudo -n slay -Q -f -P 10r wpa_supplicant-2.11"
 SHELLS = {"sh", "bash", "ksh", "/bin/sh", "/bin/bash", "/bin/ksh"}
 
 # sudo records every call (one argument per line after a "--" line, written
-# in one go so concurrent calls can't interleave) and runs nothing.
+# in one go so concurrent calls can't interleave).
 SUDO = """#!/bin/sh
 rec="--"
 for a in "$@"; do rec="$rec
 $a"; done
 printf '%s\\n' "$rec" >>"$STUB_LOG/sudo.txt"
+case "$2" in
+  */wifi-analyzer)
+    [ -z "$STUB_APP_OUT" ] || echo "$STUB_APP_OUT"
+    echo app-log >&2 ;;
+esac
 """
 # sleep: instant, and failing for the sudo keep-alive's "while sleep 60", so
 # that loop ends at once instead of holding the test's output pipe.
@@ -56,7 +61,8 @@ case "$*" in
     id=$(cat "$STUB_LOG/run-id" 2>/dev/null)
     case "$*" in *"cd ~/'measure/$id' && tar cf - ."*) ;; *) exit 1 ;; esac
     tar cf - -C "$STUB_PI_RUN" .
-    [ -z "$STUB_TAR_FAIL" ] ;;
+    [ -z "$STUB_TAR_FAIL" ] || exit "$STUB_TAR_FAIL" ;;
+  *"rm -f"*) [ -z "$STUB_RM_FAIL" ] ;;
   *".rc"*)
     id=$(cat "$STUB_LOG/run-id" 2>/dev/null)
     case "$*" in *"cat ~/measure/$id.rc"*) ;; *) exit 1 ;; esac
@@ -117,6 +123,7 @@ class MeasureRemoteTest(ScriptTest):
         self.app = os.path.join(self.home, "bin", "wifi-analyzer")
         os.makedirs(os.path.dirname(self.app))
         write(self.app, NOOP)
+        self.run_dir = os.path.join(self.home, "measure", "test")
 
     def sudo_calls(self):
         """Every command sudo was given, as argument lists."""
@@ -128,11 +135,12 @@ class MeasureRemoteTest(ScriptTest):
                 calls[-1].append(line)
         return calls
 
-    def app_launches(self, profile="smoke", **env):
+    def app_launches(self, profile="smoke", ncpu="0", **env):
         """Run measure-remote.sh, and return the argument lists the app was given,
         one per phase. Every launch must be "sudo -n <app> ...", and no sudo
         call may run a shell."""
-        rc, out = self.run_script(["sh", os.path.join(SCRIPTS, "measure-remote.sh"), "10", "0", profile],
+        rc, out = self.run_script(["sh", "-c", 'umask 022; exec sh "$@"', "_",
+                                   os.path.join(SCRIPTS, "measure-remote.sh"), "10", ncpu, profile],
                                   WSA_RUN_ID="test", **env)
         self.assertEqual(rc, 0, out)
         launches = []
@@ -145,15 +153,15 @@ class MeasureRemoteTest(ScriptTest):
         return launches
 
     def test_defaults_give_the_interface_and_no_country(self):
-        self.assertEqual(self.app_launches(), [["-i", "bcm0"]])
+        self.assertEqual(self.app_launches(), [["-i", "bcm0", "-j"]])
 
     def test_empty_country_adds_no_country_argument(self):
-        self.assertEqual(self.app_launches(WSA_COUNTRY=""), [["-i", "bcm0"]])
+        self.assertEqual(self.app_launches(WSA_COUNTRY=""), [["-i", "bcm0", "-j"]])
 
     def test_values_reach_the_app_as_single_words(self):
         marker = os.path.join(self.dir, "ran")
         launches = self.app_launches(WSA_IFACE=f"x; touch {marker}", WSA_COUNTRY="U S *")
-        self.assertEqual(launches, [["-i", f"x; touch {marker}", "-c", "U S *"]])
+        self.assertEqual(launches, [["-i", f"x; touch {marker}", "-c", "U S *", "-j"]])
         self.assertFalse(os.path.exists(marker))
 
     def test_default_profile_runs_two_phases_without_extra_arguments(self):
@@ -165,6 +173,55 @@ class MeasureRemoteTest(ScriptTest):
 
     def test_followup_without_a_country(self):
         self.assertEqual(self.app_launches("followup"), [["-i", "bcm0", "-T", "1000"]] * 3)
+
+    def test_smoke_profile_runs_with_j(self):
+        self.assertEqual(self.app_launches("smoke"), [["-i", "bcm0", "-j"]])
+
+    def test_json_profile_runs_two_j_phases(self):
+        self.assertEqual(self.app_launches("json", WSA_COUNTRY="CA"), [["-i", "bcm0", "-c", "CA", "-j"]] * 2)
+        phases = sorted(f for f in os.listdir(self.run_dir) if f.endswith(".log") and "pidin" not in f)
+        self.assertEqual(phases, ["json-idle.log", "json-load.log"])
+
+    def test_json_load_runs_under_load_and_json_idle_does_not(self):
+        # A load worker is "sh -c 'while ...'": the stub records what the run folder holds when
+        # one starts, and exits at once.
+        self.stub("sh", """#!/bin/sh
+case "$2" in
+  *"while :"*) { echo start; ls "$HOME/measure/test"; } >>"$STUB_LOG/load.txt"; exit 0 ;;
+esac
+exec /bin/sh "$@"
+""")
+        self.app_launches("json", ncpu="1")
+        started = self.read_lines("load.txt")
+        self.assertEqual(started.count("start"), 1, started)
+        self.assertIn("json-idle.log", started)
+        self.assertNotIn("json-load.log", started)
+
+    def test_stdout_goes_to_the_jsonl_file(self):
+        self.app_launches("smoke", STUB_APP_OUT="app-json")
+        with open(os.path.join(self.run_dir, "smoke.jsonl")) as f:
+            self.assertEqual(f.read(), "app-json\n")
+        with open(os.path.join(self.run_dir, "smoke.log")) as f:
+            self.assertEqual(f.read(), "app-log\n")
+
+    def test_empty_jsonl_is_removed(self):
+        self.app_launches("default")
+        self.assertEqual(sorted(f for f in os.listdir(self.run_dir) if f.endswith(".jsonl")), [])
+        self.assertTrue(os.path.exists(os.path.join(self.run_dir, "baseline.log")))
+
+    def test_run_folder_is_private(self):
+        self.app_launches("smoke", STUB_APP_OUT="app-json")
+        self.assertEqual(os.stat(self.run_dir).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(self.run_dir, "smoke.jsonl")).st_mode & 0o077, 0)
+
+    def test_existing_run_folder_and_jsonl_are_made_private(self):
+        os.makedirs(self.run_dir, mode=0o755)
+        os.chmod(self.run_dir, 0o755)
+        stale = os.path.join(self.run_dir, "smoke.jsonl")
+        write(stale, "old\n", 0o644)
+        self.app_launches("smoke", STUB_APP_OUT="app-json")
+        self.assertEqual(os.stat(self.run_dir).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(stale).st_mode & 0o077, 0)
 
 
 class AppSettingsTest(ScriptTest):
@@ -248,6 +305,82 @@ class HostScriptsTest(ScriptTest):
         self.assertIn("cycle period", summary)
         self.assertIn("== " + os.path.join(self.local, "smoke.log"), summary)
         self.assert_restored()
+
+    def remote_removals(self):
+        """The ssh calls that delete the run's *.jsonl on the Pi."""
+        return [c for c in self.read_lines("ssh.txt") if "rm -f" in c]
+
+    def test_json_profile_is_sent_and_its_jsonl_deleted(self):
+        rc, out = self.measure("60", "4", "json")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 phases", out)
+        capture = [c for c in self.read_lines("ssh.txt") if "measure-remote.sh" in c]
+        self.assertRegex(capture[0], r"sh ~/bin/measure-remote\.sh 60 4 json; ")
+        self.assertEqual(len(self.remote_removals()), 1)
+        rc, out = self.measure("60", "4", "json", STUB_RM_FAIL="1")
+        self.assertEqual(rc, 3, out)
+
+    def test_remote_jsonl_removed_after_fetch(self):
+        rc, out = self.measure("60", "4", "smoke")
+        self.assertEqual(rc, 0, out)
+        removals = self.remote_removals()
+        run_id = self.read_lines("run-id")[0]
+        self.assertEqual(removals, [f"-o ControlMaster=auto -o ControlPath={self.home}/.ssh/cm-%C "
+                                    f"-o ControlPersist=30m u@h rm -f ~/'measure/{run_id}'/*.jsonl"])
+
+    def test_remote_jsonl_kept_when_fetch_fails(self):
+        rc, out = self.measure("60", "4", "smoke", STUB_TAR_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(self.remote_removals(), [])
+        self.assertIn("/*.jsonl is still on the Pi and holds every nearby network's name and address", out)
+
+    def test_failed_capture_stays_status_1_even_if_the_delete_fails(self):
+        rc, out = self.measure("60", "4", "smoke", STUB_REMOTE_RC="1", STUB_RM_FAIL="1")
+        self.assertEqual(rc, 1, out)
+
+    def test_profiles_without_j_neither_delete_nor_warn_about_jsonl(self):
+        rc, out = self.measure("60", "4", "default", STUB_RM_FAIL="1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.remote_removals(), [])
+        rc, out = self.measure("60", "4", "followup", STUB_TAR_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("still on the Pi", out)
+
+    def test_wpa_priority_is_restored_even_if_stderr_is_closed(self):
+        rc, out = self.run_script(["bash", "-c", 'exec bash "$@" 2>&-', "_",
+                                   os.path.join(SCRIPTS, "measure-timing.sh"), "u@h", "60", "4", "smoke"],
+                                  STUB_PI_RUN=self.pi_run, MEASURE_LOCAL_DIR=self.local, STUB_TAR_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assert_restored()
+
+    def test_failed_remote_delete_fails_after_the_summary(self):
+        rc, out = self.measure("60", "4", "smoke", STUB_RM_FAIL="1")
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(out.count("/*.jsonl is still on the Pi"), 1, out)
+        self.assertTrue(os.path.exists(os.path.join(self.local, "summary.txt")))
+        self.assert_restored()
+
+    def test_failed_remote_delete_with_stderr_closed_still_gives_status_3(self):
+        rc, out = self.run_script(["bash", "-c", 'exec bash "$@" 2>&-', "_",
+                                   os.path.join(SCRIPTS, "measure-timing.sh"), "u@h", "60", "4", "smoke"],
+                                  STUB_PI_RUN=self.pi_run, MEASURE_LOCAL_DIR=self.local, STUB_RM_FAIL="1")
+        self.assertEqual(rc, 3, out)
+        self.assertTrue(os.path.exists(os.path.join(self.local, "summary.txt")))
+
+    def test_unknown_remote_status_deletes_but_keeps_the_warning(self):
+        rc, out = self.measure("60", "4", "smoke", STUB_REMOTE_RC="")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(self.remote_removals()), 1)
+        self.assertIn("/*.jsonl is still on the Pi", out)
+
+    def test_failed_fetch_exits_1_whatever_the_status_and_deletes_nothing(self):
+        for status in ("255", "3"):
+            rc, out = self.measure("60", "4", "smoke", STUB_TAR_FAIL=status)
+            self.assertEqual(rc, 1, (status, out))
+            self.assertIn("fetching", out)
+            self.assertEqual(self.remote_removals(), [])
+            shutil.rmtree(self.local, True)
+            os.remove(os.path.join(self.logs, "ssh.txt"))
 
     def test_failed_remote_capture_fails_after_fetching(self):
         rc, out = self.measure("60", "4", "smoke", STUB_REMOTE_RC="1")

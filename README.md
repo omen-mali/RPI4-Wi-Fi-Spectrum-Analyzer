@@ -237,7 +237,7 @@ settings come from `local.env` (see `local.env.example`), and the pass limits ar
 | Status | Success means | Error means |
 | --- | --- | --- |
 | `qnx/build` | `scripts/qnx-build.sh clean` built the binary (size and warning count in the description) | `ci-local.sh` was interrupted |
-| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
+| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, at least one AP, and a whole `-j` capture (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
 
 The full report (build output, the Pi's logs, the verdict) goes to `build/ci/<sha>/`. Nothing under
 `build/` is committed. A rerun on the same commit replaces the earlier Pi capture, so a verdict is
@@ -247,8 +247,9 @@ always about this run. The Pi run may take `--seconds` plus `CI_PI_OVERHEAD` (in
 `ci-local.sh` exits with:
 
 - `0` when every check passed, or when the Pi was unreachable without `--release`
-- `1` when a check failed, the Pi run timed out or came back incomplete, or a status couldn't be
-  posted to GitHub
+- `1` when a check failed, the Pi run timed out or came back incomplete, a status couldn't be
+  posted to GitHub, or the Pi's raw `-j` capture couldn't be deleted (the verdict is still posted,
+  and no release is published)
 - `130` when interrupted
 - gh's own status when publishing a release fails
 

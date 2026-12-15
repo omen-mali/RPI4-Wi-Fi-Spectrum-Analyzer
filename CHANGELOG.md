@@ -10,6 +10,11 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ### Added
 - `docs/jsonl.schema.json` describes the `-j` events as JSON Schema.
+- `measure-timing.sh` has a `json` profile: `json-idle` and `json-load`, both with `-j`.
+
+### Changed
+- The Pi smoke run uses `-j`, and `smoke-check.py --jsonl` fails it on a broken capture. The Pi's
+  run folder is private, and its `*.jsonl` are deleted after a successful fetch.
 
 ## [2.0.0] - 2026-12-13
 

@@ -32,8 +32,9 @@
 # Exit status:
 #   0    every check passed, or the Pi was unreachable (pi/smoke=error)
 #        without --release
-#   1    a check failed, the Pi run timed out or came back incomplete, or a
-#        status couldn't be posted
+#   1    a check failed, the Pi run timed out or came back incomplete, a
+#        status couldn't be posted, or the Pi's raw -j capture couldn't be
+#        deleted (the verdict is still posted, and no release is published)
 #   130  interrupted (INT, TERM or HUP)
 #   gh's own status when publishing the release fails
 #
@@ -271,6 +272,7 @@ fi
 
 # --- pi/smoke ---------------------------------------------------------------
 SMOKE=skipped
+RAW_LEFT=0
 if [ "$NO_PI" = 0 ]; then
     post pi/smoke pending "running on the Pi"
     if ! ssh -o BatchMode=no -o ConnectTimeout=5 "${CM[@]}" "$PI" true; then
@@ -292,23 +294,29 @@ if [ "$NO_PI" = 0 ]; then
     if [ "$rc" = 124 ]; then
         post pi/smoke error "Pi run timed out after ${limit}s"
         exit 1
-    elif [ "$rc" != 0 ]; then
+    elif [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
         post pi/smoke error "Pi run failed (exit $rc), see $OUT/pi"
         exit 1
     fi
     verdict="$(python3 scripts/smoke-check.py --seconds "$RUN_SECS" --p99-max-ms "$CI_WAKE_P99_MAX_MS" \
-        --min-aps "$CI_MIN_APS" --json-out "$OUT/smoke.json" "$OUT/pi/smoke.log")" || true
+        --min-aps "$CI_MIN_APS" --json-out "$OUT/smoke.json" --jsonl "$OUT/pi/smoke.jsonl" \
+        "$OUT/pi/smoke.log")" || true
     echo "$verdict" >"$OUT/smoke-verdict.txt"
     case "$verdict" in
         "PASS "*) post pi/smoke success "${verdict#PASS }"; SMOKE=success ;;
         *)        post pi/smoke failure "${verdict#FAIL }"; SMOKE=failure ;;
     esac
+    if [ "$rc" = 3 ]; then
+        echo "warning: the raw -j capture is still on the Pi (~/measure), delete it" >&2
+        RAW_LEFT=1
+    fi
 fi
 
 # --- release ----------------------------------------------------------------
 if [ "$RELEASE" = 1 ]; then
     # Only a binary that passed on the Pi is published (--no-pi skips the check).
     [ "$NO_PI" = 1 ] || [ "$SMOKE" = success ] || die "--release: pi/smoke didn't pass ($SMOKE), not publishing"
+    [ "$RAW_LEFT" = 0 ] || die "--release: the raw -j capture is still on the Pi, not publishing"
     ASSET="$OUT/$ASSET_NAME"
     EULA_ASSET="$OUT/QNX-DEMO-EULA.txt"
     cp "$BIN" "$ASSET"
@@ -330,4 +338,4 @@ if [ "$RELEASE" = 1 ]; then
     [ "$DRY_RUN" = 1 ] || echo ">> Released $TAG: $ASSET_NAME and QNX-DEMO-EULA.txt"
 fi
 
-[ "$SMOKE" != failure ]
+[ "$SMOKE" != failure ] && [ "$RAW_LEFT" = 0 ]

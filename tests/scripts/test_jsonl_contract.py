@@ -1,4 +1,4 @@
-"""Checks every tests/fixtures/jsonl capture against docs/JSON-OUTPUT.md."""
+"""Checks every tests/fixtures/jsonl capture against docs/jsonl.schema.json."""
 
 import glob
 import json
@@ -6,47 +6,20 @@ import os
 import re
 import unittest
 
+from jsonl_schema import fits, key_table, load, schema_number
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CAPTURES = sorted(glob.glob(os.path.join(ROOT, "tests", "fixtures", "jsonl", "*.jsonl")))
 
-# Keys after schema and type, in wire order, with docs/JSON-OUTPUT.md's types.
-# A trailing "?" means the value can be null.
-KEYS = {
-    "start": [("version", "str"), ("iface", "str"), ("country", "str"),
-              ("radio_country", "str?"), ("period_ms", "int"), ("wake_tolerance_ns", "int")],
-    "scan": [("cycle", "int"), ("mono_ms", "int"), ("scan_ms", "int"), ("ap_count", "int"),
-             ("truncated", "bool")],
-    "ap": [("cycle", "int"), ("bssid", "str"), ("ssid", "str"), ("freq", "int"), ("ch", "int"),
-           ("band", "str"), ("dbm", "int"), ("own", "bool"), ("same_radio", "bool"),
-           ("same_router", "bool")],
-    "link": [("cycle", "int"), ("connected", "bool"), ("wpa_state", "str"), ("bssid", "str?"),
-             ("ssid", "str?"), ("freq", "int?"), ("rssi", "int?"), ("linkspeed", "int?")],
-    "channel": [("cycle", "int"), ("ch", "int"), ("freq", "int"), ("band", "str"), ("aps", "int"),
-                ("avg_dbm", "int?"), ("max_dbm", "int?"), ("score", "num")],
-    "analysis": [("cycle", "int"), ("best_24_ch", "int?"), ("best_24_score", "num?"),
-                 ("best_5_ch", "int?"), ("best_5_score", "num?"), ("excluded_bssid", "str?"),
-                 ("excluded_aps", "int")],
-    "scan_failed": [("cycle", "int"), ("reason", "str")],
-    "overrun": [("skipped", "int"), ("total", "int")],
-    "dropped": [("count", "int")],
-    "shutdown": [("exit_code", "int")],
-}
+SCHEMA = load()
+KEYS = key_table(SCHEMA)
+NUMBER = schema_number(SCHEMA)
 
-TYPES = {"int": int, "num": (int, float), "str": str, "bool": bool}
 ORDER = {"scan": 0, "ap": 1, "link": 2, "channel": 3, "analysis": 4}
 ANON_SSID = re.compile(r"^(net-\d{2,})?$")
 # Written by tests/test_events.c from synthetic SSIDs that exercise escaping.
 SYNTHETIC_SSIDS = {"escaped-cycle.jsonl"}
-
-
-def type_ok(value, spec):
-    if spec.endswith("?"):
-        if value is None:
-            return True
-        spec = spec[:-1]
-    return isinstance(value, TYPES[spec]) and (spec == "bool" or not isinstance(value, bool))
 
 
 def type_of(e):
@@ -61,14 +34,14 @@ def event_problems(e):
     """What's wrong with one event's schema, type, keys and value types."""
     if not isinstance(e, dict) or list(e)[:2] != ["schema", "type"]:
         return ["doesn't start with schema and type"]
-    if not type_ok(e["schema"], "int") or e["schema"] != 1:
-        return ["schema isn't 1"]
+    if not fits(e["schema"], "int") or e["schema"] != NUMBER:
+        return ["schema isn't %d" % NUMBER]
     if not isinstance(e["type"], str) or e["type"] not in KEYS:
         return ["unknown type %r" % (e["type"],)]
     keys = KEYS[e["type"]]
     if list(e)[2:] != [k for k, _ in keys]:
         return ["keys %s, want %s" % (list(e)[2:], [k for k, _ in keys])]
-    return ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if not type_ok(e[k], t)]
+    return ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if not fits(e[k], t)]
 
 
 def cycle_problems(group):
@@ -222,6 +195,9 @@ class CheckerTest(unittest.TestCase):
                                           ("shutdown", {})]
         self.assertEqual(stream_problems(stream(*good)), [])
         self.assertEqual(stream_problems(stream(*good[:-1], ("dropped", {}))), [])
+
+    def test_band_values(self):
+        self.assertBroken([CYCLE[0], ("ap", {"band": "6"})] + CYCLE[2:], "isn't band")
 
     def test_lost_scan_link_or_analysis_pass(self):
         nxt = [(t, {"cycle": 2}) for t, _ in CYCLE]

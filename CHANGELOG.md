@@ -8,6 +8,9 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Added
+- `docs/jsonl.schema.json` describes the `-j` events as JSON Schema.
+
 ## [2.0.0] - 2026-12-13
 
 ### Added

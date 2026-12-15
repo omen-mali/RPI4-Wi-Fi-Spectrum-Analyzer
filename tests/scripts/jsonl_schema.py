@@ -1,0 +1,131 @@
+"""Reads docs/jsonl.schema.json, the -j format's source of truth.
+
+Only a subset of JSON Schema is allowed, so these checks need no validator library and a
+standard validator still accepts the file.
+"""
+
+import json
+import os
+
+SCHEMA_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "docs", "jsonl.schema.json"))
+
+TYPES = {"integer": "int", "number": "num", "string": "str", "boolean": "bool"}
+BAND = ["2.4", "5"]
+DIALECT = "https://json-schema.org/draft/2020-12/schema"
+TOP_KEYS = {"$schema", "title", "oneOf", "$defs"}
+EVENT_KEYS = {"type", "properties", "required", "additionalProperties"}
+
+
+def spec_of(value):
+    """The key-table spec for one key's value schema, or None outside the subset."""
+    if value == {"enum": BAND}:
+        return "band"
+    if value == {"enum": BAND + [None]}:
+        return "band?"
+    if list(value) != ["type"]:
+        return None
+    t = value["type"]
+    if isinstance(t, str) and t in TYPES:
+        return TYPES[t]
+    if isinstance(t, list) and len(t) == 2 and t[1] == "null" and isinstance(t[0], str) \
+            and t[0] in TYPES:
+        return TYPES[t[0]] + "?"
+    return None
+
+
+def check_event(name, e):
+    """The event's schema number, after checking its definition against the subset."""
+    if not isinstance(e, dict):
+        raise ValueError("%s: must be an object" % name)
+    for key in e:
+        if key not in EVENT_KEYS:
+            raise ValueError("%s.%s: not allowed on an event" % (name, key))
+    if e.get("type") != "object" or e.get("additionalProperties") is not True:
+        raise ValueError("%s: needs type object and additionalProperties true" % name)
+    props, req = e.get("properties"), e.get("required")
+    if not isinstance(props, dict) or not isinstance(req, list):
+        raise ValueError("%s: needs properties and required" % name)
+    if list(props)[:2] != ["schema", "type"]:
+        raise ValueError("%s.schema: properties must start with schema and type" % name)
+    number = props["schema"]
+    if not isinstance(number, dict) or list(number) != ["const"] \
+            or type(number["const"]) is not int:
+        raise ValueError("%s.schema: must be an integer const" % name)
+    if props["type"] != {"const": name}:
+        raise ValueError("%s.type: must be {\"const\": \"%s\"}" % (name, name))
+    for key, value in list(props.items())[2:]:
+        if not isinstance(value, dict) or spec_of(value) is None:
+            raise ValueError("%s.%s: %s is outside the schema subset" % (name, key, value))
+    if not all(isinstance(key, str) for key in req):
+        raise ValueError("%s.required: entries must be strings" % name)
+    for key in req:
+        if req.count(key) > 1:
+            raise ValueError("%s.%s: listed twice in required" % (name, key))
+        if key not in props:
+            raise ValueError("%s.%s: required but not in properties" % (name, key))
+    for key in ("schema", "type"):
+        if key not in req:
+            raise ValueError("%s.%s: must be required" % (name, key))
+    return number["const"]
+
+
+def check(schema):
+    if not isinstance(schema, dict):
+        raise ValueError("root: must be an object")
+    for key in schema:
+        if key not in TOP_KEYS:
+            raise ValueError("root.%s: not allowed at the top level" % key)
+    if schema.get("$schema") != DIALECT:
+        raise ValueError("root.$schema: must be %s" % DIALECT)
+    if not isinstance(schema.get("title", ""), str):
+        raise ValueError("root.title: must be a string")
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict) or not defs:
+        raise ValueError("$defs: missing or empty")
+    if schema.get("oneOf") != [{"$ref": "#/$defs/%s" % name} for name in defs]:
+        raise ValueError("oneOf: must list a $ref to each of $defs, in order")
+    numbers = {name: check_event(name, e) for name, e in defs.items()}
+    values = list(numbers.values())
+    common = max(set(values), key=values.count)
+    odd = [name for name, n in numbers.items() if n != common]
+    if odd:
+        raise ValueError("%s: const differs from the %d the other events use"
+                         % (", ".join("%s.schema" % name for name in odd), common))
+
+
+def unique_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key %r" % key)
+        out[key] = value
+    return out
+
+
+def not_json(name):
+    raise ValueError("%s is not JSON" % name)
+
+
+def load(text=None):
+    """The schema from text, or from the file, checked against the subset."""
+    if text is None:
+        with open(SCHEMA_PATH, encoding="utf-8") as f:
+            text = f.read()
+    schema = json.loads(text, object_pairs_hook=unique_keys, parse_constant=not_json)
+    check(schema)
+    return schema
+
+
+def key_table(schema):
+    """Event type to [(key, spec)] after schema and type, in wire order."""
+    return {name: [(k, spec_of(v)) for k, v in list(e["properties"].items())[2:]]
+            for name, e in schema["$defs"].items()}
+
+
+def required(schema):
+    return {name: set(e["required"]) - {"schema", "type"} for name, e in schema["$defs"].items()}
+
+
+def schema_number(schema):
+    return next(iter(schema["$defs"].values()))["properties"]["schema"]["const"]

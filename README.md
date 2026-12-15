@@ -333,6 +333,7 @@ committing it.
 ├── docs/
 │   ├── DESIGN.md                     Why it's built this way
 │   ├── JSON-OUTPUT.md                The -j event format (the contract with UIs)
+│   ├── jsonl.schema.json             The -j format as JSON Schema
 │   ├── PLATFORM.md                   Hardware, wpa_supplicant, QNX and Wi-Fi background
 │   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
 ├── LICENSE                           Apache License 2.0

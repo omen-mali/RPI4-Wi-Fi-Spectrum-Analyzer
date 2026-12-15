@@ -9,6 +9,7 @@ sudo ~/bin/wifi-analyzer -j 2>analyzer.log | your-reader
 ```
 
 Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
+Schema: [`jsonl.schema.json`](jsonl.schema.json).
 
 ## Guarantees
 

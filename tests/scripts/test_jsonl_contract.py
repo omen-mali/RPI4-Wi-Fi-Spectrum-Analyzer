@@ -6,7 +6,7 @@ import os
 import re
 import unittest
 
-from jsonl_schema import BAND, key_table, load, schema_number
+from jsonl_schema import fits, key_table, load, schema_number
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -16,21 +16,10 @@ SCHEMA = load()
 KEYS = key_table(SCHEMA)
 NUMBER = schema_number(SCHEMA)
 
-TYPES = {"int": int, "num": (int, float), "str": str, "bool": bool}
 ORDER = {"scan": 0, "ap": 1, "link": 2, "channel": 3, "analysis": 4}
 ANON_SSID = re.compile(r"^(net-\d{2,})?$")
 # Written by tests/test_events.c from synthetic SSIDs that exercise escaping.
 SYNTHETIC_SSIDS = {"escaped-cycle.jsonl"}
-
-
-def type_ok(value, spec):
-    if spec.endswith("?"):
-        if value is None:
-            return True
-        spec = spec[:-1]
-    if spec == "band":
-        return value in BAND
-    return isinstance(value, TYPES[spec]) and (spec == "bool" or not isinstance(value, bool))
 
 
 def type_of(e):
@@ -45,14 +34,14 @@ def event_problems(e):
     """What's wrong with one event's schema, type, keys and value types."""
     if not isinstance(e, dict) or list(e)[:2] != ["schema", "type"]:
         return ["doesn't start with schema and type"]
-    if not type_ok(e["schema"], "int") or e["schema"] != NUMBER:
+    if not fits(e["schema"], "int") or e["schema"] != NUMBER:
         return ["schema isn't %d" % NUMBER]
     if not isinstance(e["type"], str) or e["type"] not in KEYS:
         return ["unknown type %r" % (e["type"],)]
     keys = KEYS[e["type"]]
     if list(e)[2:] != [k for k, _ in keys]:
         return ["keys %s, want %s" % (list(e)[2:], [k for k, _ in keys])]
-    return ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if not type_ok(e[k], t)]
+    return ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if not fits(e[k], t)]
 
 
 def cycle_problems(group):

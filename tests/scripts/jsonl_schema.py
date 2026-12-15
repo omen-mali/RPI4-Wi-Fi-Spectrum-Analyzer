@@ -4,6 +4,7 @@ Only a subset of JSON Schema is allowed, so these checks need no validator libra
 standard validator still accepts the file.
 """
 
+import ast
 import json
 import os
 import re
@@ -132,6 +133,125 @@ def schema_number(schema):
     return next(iter(schema["$defs"].values()))["properties"]["schema"]["const"]
 
 
+RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+
+
+def pick_release(tags, exclude):
+    """The highest vX.Y.Z tag by number, leaving out exclude."""
+    found = [(tuple(int(n) for n in m.groups()), tag) for tag in tags
+             if tag not in exclude for m in [RELEASE.fullmatch(tag)] if m]
+    if not found:
+        raise LookupError("no vX.Y.Z tag: fetch tags (CI checkout needs fetch-depth: 0)")
+    return max(found)[1]
+
+
+def tagged_keys(source):
+    """The KEYS literal from a release's test_jsonl_contract.py, or None. Never runs the file."""
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "KEYS" for target in node.targets):
+            try:
+                keys = ast.literal_eval(node.value)
+            except ValueError:
+                return None
+            # The table predates the band kind: its band keys were plain str.
+            return {name: [(k, "band" + spec[3:] if k == "band" and spec.rstrip("?") == "str"
+                            else spec) for k, spec in event] for name, event in keys.items()}
+    return None
+
+
+def fits(value, spec):
+    if spec.endswith("?"):
+        if value is None:
+            return True
+        spec = spec[:-1]
+    if spec == "band":
+        return value in BAND
+    if spec == "num":
+        return type(value) in (int, float)
+    return type(value) is {"int": int, "str": str, "bool": bool}[spec]
+
+
+def reader_problems(event, schema):
+    if not isinstance(event, dict):
+        return ["not an object: %r" % (event,)]
+    name, defs = event.get("type"), schema["$defs"]
+    if not isinstance(name, str) or name not in defs:
+        return ["unknown event type %r" % (name,)]
+    props = defs[name]["properties"]
+    out = []
+    if type(event.get("schema")) is not int or event["schema"] != props["schema"]["const"]:
+        out.append("%s.schema: %r isn't %d" % (name, event.get("schema"), props["schema"]["const"]))
+    out += ["%s.%s: unknown key" % (name, k) for k in event if k not in props]
+    out += ["%s.%s: missing" % (name, k) for k in defs[name]["required"] if k not in event]
+    out += ["%s.%s: %r isn't %s" % (name, k, event[k], spec_of(v))
+            for k, v in list(props.items())[2:] if k in event and not fits(event[k], spec_of(v))]
+    known = [k for k in event if k in props]
+    if known != [k for k in props if k in event]:
+        out.append("%s: keys %s out of order" % (name, known))
+    return out
+
+
+def all_required(keys):
+    """Required sets for a key table whose every key is required."""
+    return {name: {k for k, _ in event} for name, event in keys.items()}
+
+
+def table_problems(old, old_required, new):
+    """What in schema new breaks a reader of the old key table, for the same schema number."""
+    table, req, out = key_table(new), required(new), []
+    for name, keys in old.items():
+        if name not in table:
+            out.append("%s: event type removed" % name)
+            continue
+        cur = table[name]
+        names = [k for k, _ in cur]
+        for i, (key, spec) in enumerate(keys):
+            if i >= len(cur) or cur[i][0] != key:
+                out.append("%s.%s: %s" % (name, key, "removed" if key not in names else
+                                          "moved from position %d to %d" % (i, names.index(key))))
+                break
+            if spec != cur[i][1]:
+                out.append("%s.%s: was %s, now %s" % (name, key, spec, cur[i][1]))
+            if (key in old_required[name]) != (key in req[name]):
+                out.append("%s.%s: %s" % (name, key, "no longer required"
+                                          if key in old_required[name] else "now required"))
+        else:
+            out += ["%s.%s: an added key can't be required" % (name, k)
+                    for k, _ in cur[len(keys):] if k in req[name]]
+    return out
+
+
+def release_problems(tag, tag_schema, tag_keys, captures, current, order):
+    """(skip reason, problems) for the current schema against a release."""
+    if tag_schema is not None:
+        base, base_required, number = key_table(tag_schema), required(tag_schema), \
+            schema_number(tag_schema)
+    elif tag_keys is not None:
+        base, base_required, number = tag_keys, all_required(tag_keys), 1
+    else:
+        return None, ["%s has no schema or key table to compare with" % tag]
+    now = schema_number(current)
+    if now > number:
+        return "schema raised from %d to %d since %s" % (number, now, tag), []
+    if now < number:
+        return None, ["schema lowered from %d to %d since %s" % (number, now, tag)]
+    out = table_problems(base, base_required, current)
+    for name, lines in captures.items():
+        events = []
+        for n, line in enumerate(lines, 1):
+            try:
+                event = json.loads(line, object_pairs_hook=unique_keys, parse_constant=not_json)
+            except ValueError as e:
+                out.append("%s:%d: %s" % (name, n, e))
+                event = None
+            else:
+                out += ["%s:%d: %s" % (name, n, p) for p in reader_problems(event, current)]
+            events.append(event)
+        out += order_problems({name: events}, order)
+    return None, out
+
+
 SEPARATOR_CELL = re.compile(r"\s*:?-+:?\s*")
 NAME_CELL = re.compile(r"\s*`([^`]+)`\s*")
 KEY_ITEM = re.compile(r"\s*`([^`]+)`(\s*\u2205)?[^`]*")
@@ -190,3 +310,20 @@ def doc_table(markdown):
     if not table:
         raise ValueError("JSON-OUTPUT.md: the ## Events table has no rows")
     return table
+
+
+
+def order_problems(captures, order):
+    """Events within one cycle that break the given type order, in each capture's events."""
+    out = []
+    for name, events in captures.items():
+        last = None
+        for n, e in enumerate(events, 1):
+            kind = e.get("type") if isinstance(e, dict) else None
+            if not isinstance(kind, str) or kind not in order:
+                continue
+            if last and last[0] == e.get("cycle") and kind != last[1] \
+                    and order[kind] <= order[last[1]]:
+                out.append("%s:%d: %s after %s in cycle %s" % (name, n, kind, last[1], last[0]))
+            last = (e.get("cycle"), kind)
+    return out

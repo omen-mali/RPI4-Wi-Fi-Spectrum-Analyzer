@@ -147,6 +147,7 @@ size_t scan_parse_results(char *response,
         if (level_val > INT8_MAX) level_val = INT8_MAX;
 
         r = &results[count];
+        memset(&r->ies, 0, sizeof(r->ies));
         snprintf(r->bssid, sizeof(r->bssid), "%s", bssid);
         copy_ssid(r->ssid, ssid ? ssid : "");
         r->freq_mhz   = (uint16_t)freq_val;

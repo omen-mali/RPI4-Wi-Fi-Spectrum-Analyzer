@@ -47,6 +47,7 @@ endfunction()
 wsa_add_test(test_regdomain)
 wsa_add_test(test_channel_analyzer)
 wsa_add_test(test_scan_parse)
+wsa_add_test(test_ap_ies)
 wsa_add_test(test_schedule)
 wsa_add_test(test_events)
 

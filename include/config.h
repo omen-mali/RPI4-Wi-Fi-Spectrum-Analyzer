@@ -58,6 +58,15 @@ typedef struct {
 /** "AA:BB:CC:DD:EE:FF" plus the NUL. */
 #define BSSID_STR_LEN     18
 
+/** What an AP's information elements say (ap_ies.h). 0 width and centre are unknown. */
+typedef struct {
+    uint16_t width_mhz;
+    uint16_t center_mhz;
+    uint8_t  has_load;          /**< A BSS Load element was read, so 0 stations and 0% are real */
+    uint8_t  utilization_pct;
+    uint16_t stations;
+} ap_ies_t;
+
 /** One AP from SCAN_RESULTS. */
 typedef struct {
     char     bssid[BSSID_STR_LEN];
@@ -66,6 +75,7 @@ typedef struct {
     uint8_t  channel;               /**< From freq_mhz, 0 if unknown */
     int8_t   signal_dbm;
     wifi_band_t band;               /**< From freq_mhz */
+    ap_ies_t ies;                   /**< Zero until the scanner reads the elements */
 } scan_result_t;
 
 /** The longest wpa_state, INTERFACE_DISABLED, needs 19 bytes. */

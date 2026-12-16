@@ -261,9 +261,24 @@ static int parse_args(int argc, char *argv[], char *ctrl_path, size_t ctrl_path_
 static atomic_int shutting_down;
 static atomic_int events_failed;
 
+/**
+ * Guards the two below between main() and the -J handler on the logger's
+ * writer thread. The scanner thread never takes it, so it can't block the
+ * real-time path.
+ */
+static pthread_mutex_t   output_mutex = PTHREAD_MUTEX_INITIALIZER;
+static wifi_scanner_t   *live_scanner;          /**< NULL once main() may free it */
+static int               optional_events_failed;
+
 /** -J's output failed. The logger has already turned events off, for good. */
 static void on_optional_events_closed(int err)
 {
+    pthread_mutex_lock(&output_mutex);
+    optional_events_failed = 1;
+    if (live_scanner) {
+        wifi_scanner_set_width_queries(live_scanner, 0);
+    }
+    pthread_mutex_unlock(&output_mutex);
     LOG_WRN("Event output failed (%s), continuing without JSON output", strerror(err));
 }
 
@@ -306,6 +321,7 @@ int main(int argc, char *argv[])
     int               country_known;
     const char        *iface = WIFI_IFACE_DEFAULT;
     int               json = 0;
+    int               events_on = 0;
 
     /* ----- Step 0: Parse command line ----- */
     switch (parse_args(argc, argv, ctrl_path, sizeof(ctrl_path), &country, &period_ms,
@@ -343,6 +359,8 @@ int main(int argc, char *argv[])
             goto cleanup_logger;
         }
         LOG_WRN("JSON events unavailable: logger writer not running");
+    } else if (json) {
+        events_on = 1;
     }
 
     /* ----- Step 3: QNX-specific privilege setup ----- */
@@ -375,6 +393,15 @@ int main(int argc, char *argv[])
         LOG_ERR("Invalid wake tolerance %u ns", tolerance_ns);
         exit_code = EXIT_FAILURE;
         goto cleanup_scanner;
+    }
+
+    if (events_on) {
+        pthread_mutex_lock(&output_mutex);
+        live_scanner = scanner;
+        if (!optional_events_failed) {
+            wifi_scanner_set_width_queries(scanner, 1);
+        }
+        pthread_mutex_unlock(&output_mutex);
     }
 
     /* ----- Step 5b: Regulatory domain sanity check ----- */
@@ -476,6 +503,9 @@ cleanup_analyzer:
     }
 cleanup_scanner:
     if (scanner) {
+        pthread_mutex_lock(&output_mutex);
+        live_scanner = NULL;
+        pthread_mutex_unlock(&output_mutex);
         wifi_scanner_shutdown(scanner);
     }
 cleanup_shared:

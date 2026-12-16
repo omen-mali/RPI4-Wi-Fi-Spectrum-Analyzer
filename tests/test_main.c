@@ -107,6 +107,12 @@ static void run_child(const char *flag, out_t kind, int fd)
     fake_wpa_set_reply("SCAN", 0, "OK\n");
     fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
     fake_wpa_set_reply_file("STATUS", "status-completed.txt");
+    for (int i = 1; i <= 8; i++) {
+        char cmd[64];
+
+        snprintf(cmd, sizeof(cmd), "BSS 02:00:00:00:00:%d0 MASK=0x402", i);
+        fake_wpa_set_reply(cmd, 0, "");
+    }
     exit(analyzer_main(4, argv));   /* not _exit(): LeakSanitizer runs at exit */
 }
 
@@ -173,14 +179,35 @@ static const char *read_log(void)
     return child.log;
 }
 
-/** 0 once the log shows a whole scan cycle after the line with @p what, or -1. */
-static int wait_cycle_after(const char *what)
+/** 0 once the log shows @p cycles whole scan cycles after the line with @p what, or -1. */
+static int wait_cycles_after(const char *what, int cycles)
 {
     for (int i = 0; i < WAIT_MS / 10; i++) {
         const char *p = strstr(read_log(), what);
 
         p = p ? strstr(p, "command: SCAN\n") : NULL;
-        if (p && strstr(p, "Analysis complete")) {
+        for (int n = 0; p && n < cycles; n++) {
+            p = strstr(p, "Analysis complete");
+            p = p ? p + 1 : NULL;
+        }
+        if (p) {
+            return 0;
+        }
+        poll(NULL, 0, 10);
+    }
+    return -1;
+}
+
+static int wait_cycle_after(const char *what)
+{
+    return wait_cycles_after(what, 1);
+}
+
+/** 0 once the log holds @p what, or -1. */
+static int wait_log(const char *what)
+{
+    for (int i = 0; i < WAIT_MS / 10; i++) {
+        if (strstr(read_log(), what)) {
             return 0;
         }
         poll(NULL, 0, 10);
@@ -287,26 +314,67 @@ static void test_events_unavailable_is_a_failure(void)
     CHECK_EQ_INT(log_count("JSON events unavailable"), 1);
 }
 
+/**
+ * "Widths:" lines after the GOES_ON line, or 99 without it. A cycle already in
+ * query_widths() when the output fails can still log one. Callers wait two
+ * later cycles, so a switch-off that never happens logs two.
+ */
+static int widths_after_goes_on(void)
+{
+    const char *p = strstr(child.log, GOES_ON);
+    int n = 0;
+
+    if (!p) {
+        return 99;
+    }
+    for (; (p = strstr(p, "Widths:")) != NULL; p++) {
+        n++;
+    }
+    return n;
+}
+
+static void test_json_asks_widths(void)
+{
+    start("-j", OUT_PIPE);
+    CHECK_EQ_INT(read_until(ANALYSIS), 0);
+    CHECK_EQ_INT(wait_log("Widths: 0 of 8 APs"), 0);
+    kill(child.pid, SIGINT);
+    CHECK_EQ_INT(read_until(NULL), 0);
+    CHECK_EQ_INT(finish(), 0);
+}
+
+static void test_no_json_asks_no_widths(void)
+{
+    start("-T0", OUT_PIPE);
+    CHECK_EQ_INT(wait_cycle_after("Application running"), 0);
+    kill(child.pid, SIGINT);
+    CHECK_EQ_INT(finish(), 0);
+    CHECK_EQ_INT(log_count("Widths:"), 0);
+}
+
 /* --- -J: scans on without it ---------------------------------------------- */
 
 static void test_optional_full_disk_scans_on(void)
 {
     start("-J", OUT_FULL_DISK);
-    CHECK_EQ_INT(wait_cycle_after(GOES_ON), 0);
+    CHECK_EQ_INT(wait_cycles_after(GOES_ON, 2), 0);
     kill(child.pid, SIGINT);
     CHECK_EQ_INT(finish(), 0);
     CHECK_EQ_INT(log_count(GOES_ON), 1);
+    CHECK(widths_after_goes_on() <= 1);
 }
 
 static void test_optional_closed_reader_scans_on(void)
 {
     start("-J", OUT_PIPE);
     CHECK_EQ_INT(read_until(ANALYSIS), 0);
+    CHECK_EQ_INT(wait_log("Widths: 0 of 8 APs"), 0);   /* a healthy -J asks */
     close_reader();
-    CHECK_EQ_INT(wait_cycle_after(GOES_ON), 0);
+    CHECK_EQ_INT(wait_cycles_after(GOES_ON, 2), 0);
     kill(child.pid, SIGINT);
     CHECK_EQ_INT(finish(), 0);
     CHECK_EQ_INT(log_count(GOES_ON), 1);
+    CHECK(widths_after_goes_on() <= 1);
 }
 
 static void test_optional_error_during_shutdown_is_clean(void)
@@ -324,6 +392,7 @@ static void test_optional_events_unavailable_scans_on(void)
     CHECK_EQ_INT(read_until(NULL), 0);
     CHECK_EQ_INT(finish(), 0);
     CHECK_STR(child.buf, "");
+    CHECK_EQ_INT(log_count("Widths:"), 0);
 }
 
 static void test_optional_keeps_a_real_failure(void)
@@ -350,6 +419,8 @@ int main(void)
     RUN_SHOWING_LOG(test_full_disk_is_a_failure);
     RUN_SHOWING_LOG(test_write_error_during_shutdown_is_a_failure);
     RUN_SHOWING_LOG(test_events_unavailable_is_a_failure);
+    RUN_SHOWING_LOG(test_json_asks_widths);
+    RUN_SHOWING_LOG(test_no_json_asks_no_widths);
     RUN_SHOWING_LOG(test_optional_full_disk_scans_on);
     RUN_SHOWING_LOG(test_optional_closed_reader_scans_on);
     RUN_SHOWING_LOG(test_optional_error_during_shutdown_is_clean);

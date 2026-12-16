@@ -44,6 +44,16 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
 int wifi_scanner_set_wake_tolerance(wifi_scanner_t *scanner, uint32_t tolerance_ns);
 
 /**
+ * @brief Ask each AP's elements (`BSS <bssid>`) after the link query. Off by default.
+ *
+ * Callable from any thread at any time. A cycle reads the flag once, after its
+ * link query, and a batch of requests already running finishes.
+ * Each AP's width, centre and load are published in its scan_result_t::ies,
+ * and stay unknown (zero) for those not asked or not answered.
+ */
+void wifi_scanner_set_width_queries(wifi_scanner_t *scanner, int on);
+
+/**
  * @brief Query wpa_supplicant's configured regulatory country ("GET country").
  *
  * Call from the main thread before the scanner thread starts (it uses the

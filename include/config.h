@@ -162,6 +162,14 @@ typedef struct {
 #endif
 
 /**
+ * No new `BSS` request starts once this long has passed since a cycle's first.
+ * One slow reply can run past it.
+ */
+#ifndef WIDTH_QUERY_BUDGET_MS   /* the host tests build with a shorter one */
+#define WIDTH_QUERY_BUDGET_MS 1000u
+#endif
+
+/**
  * Wake-up timer tolerance for the scan schedule (-T), in nanoseconds.
  *
  * 0: clock_nanosleep(TIMER_ABSTIME). QNX aligns its expiry to the system tick

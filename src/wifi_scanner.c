@@ -57,6 +57,7 @@
 
 #include "wifi_scanner.h"
 #include "logger.h"
+#include "ap_ies.h"
 #include "scan_parse.h"
 #include "schedule.h"
 
@@ -67,6 +68,7 @@
 #include <time.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 /*
  * The SDP's header must match libwpactrl-2.11 (WPA_SUPPLICANT_VERSION in
@@ -119,6 +121,7 @@ struct wifi_scanner {
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
     uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep, else high-res timer */
+    atomic_int        width_queries;  /**< Nonzero: ask each AP's elements. Set from any thread */
 
     volatile int      running;
 };
@@ -158,22 +161,30 @@ static int sleep_until(const struct timespec *deadline, uint32_t tolerance_ns)
  *
  * @param reply_len  In: room in @p reply, leaving one byte for the NUL.
  *                   Out: the reply's length.
+ * @param log_as     NULL logs @p cmd and failures at ERROR. A label replaces
+ *                   @p cmd in every line (it may hold a BSSID), drops the
+ *                   "Sending" line and logs failures at WARN.
  * @return 0 on success, -2 on a timeout, -1 on another error.
  */
 static int send_wpa_command(struct wpa_ctrl *ctrl, const char *cmd,
-                            char *reply, size_t *reply_len)
+                            char *reply, size_t *reply_len, const char *log_as)
 {
+    const char *name = log_as ? log_as : cmd;
+    log_level_t level = log_as ? LOG_WARN : LOG_ERROR;
     int rc;
 
-    LOG_DBG("Sending wpa_supplicant command: %s", cmd);
+    if (!log_as) {
+        LOG_DBG("Sending wpa_supplicant command: %s", cmd);
+    }
 
     rc = wpa_ctrl_request(ctrl, cmd, strlen(cmd), reply, reply_len, NULL);
 
     if (rc == -2) {
-        LOG_ERR("wpa_ctrl_request('%s') timed out", cmd);
+        logger_log(level, __FILE__, __LINE__, "wpa_ctrl_request('%s') timed out", name);
         return -2;
     } else if (rc < 0) {
-        LOG_ERR("wpa_ctrl_request('%s') failed: rc=%d", cmd, rc);
+        logger_log(level, __FILE__, __LINE__, "wpa_ctrl_request('%s') failed: rc=%d",
+                   name, rc);
         return -1;
     }
 
@@ -218,24 +229,28 @@ static int reopen_ctrl(wifi_scanner_t *scanner)
  * @return 0 on success, -1 on error (including a timeout).
  */
 static int send_command(wifi_scanner_t *scanner, const char *cmd,
-                        char *reply, size_t *reply_len)
+                        char *reply, size_t *reply_len, const char *log_as)
 {
+    log_level_t level = log_as ? LOG_WARN : LOG_ERROR;
     int rc;
 
     if (!scanner->ctrl_conn) {
         if (reopen_ctrl(scanner) != 0) {
-            LOG_ERR("Could not reopen the control connection: %s", strerror(errno));
+            logger_log(level, __FILE__, __LINE__,
+                       "Could not reopen the control connection: %s", strerror(errno));
             return -1;
         }
         LOG_INF("Control connection reopened");
     }
 
-    rc = send_wpa_command(scanner->ctrl_conn, cmd, reply, reply_len);
+    rc = send_wpa_command(scanner->ctrl_conn, cmd, reply, reply_len, log_as);
     if (rc == -2) {
         if (reopen_ctrl(scanner) == 0) {
-            LOG_WRN("Reopened the control connection after '%s' timed out", cmd);
+            LOG_WRN("Reopened the control connection after '%s' timed out",
+                    log_as ? log_as : cmd);
         } else {
-            LOG_ERR("Could not reopen the control connection: %s", strerror(errno));
+            logger_log(level, __FILE__, __LINE__,
+                       "Could not reopen the control connection: %s", strerror(errno));
         }
         return -1;
     }
@@ -427,22 +442,91 @@ static const char *wait_for_scan_complete(wifi_scanner_t *scanner)
  *
  * @p reply is the caller's scratch buffer (WPA_REPLY_BUF_SIZE). A failed
  * request leaves @p out zeroed or without a signal, never stale.
+ *
+ * @return 0, or -1 when a request failed.
  */
-static void query_link(wifi_scanner_t *scanner, char *reply, link_info_t *out)
+static int query_link(wifi_scanner_t *scanner, char *reply, link_info_t *out)
 {
     size_t reply_len = WPA_REPLY_BUF_SIZE - 1;
 
     memset(out, 0, sizeof(*out));
-    if (send_command(scanner, "STATUS", reply, &reply_len) != 0) {
-        return;
+    if (send_command(scanner, "STATUS", reply, &reply_len, NULL) != 0) {
+        return -1;
     }
     scan_parse_status(reply, out);
     if (!out->connected) {
-        return;
+        return 0;
     }
     reply_len = WPA_REPLY_BUF_SIZE - 1;
-    if (send_command(scanner, "SIGNAL_POLL", reply, &reply_len) == 0) {
-        scan_parse_signal_poll(reply, out);
+    if (send_command(scanner, "SIGNAL_POLL", reply, &reply_len, NULL) != 0) {
+        return -1;
+    }
+    scan_parse_signal_poll(reply, out);
+    return 0;
+}
+
+/**
+ * @brief Read each AP's width and load from `BSS <bssid> MASK=0x402`.
+ *
+ * Sends nothing when @p link_failed (query_link() failed this cycle). The
+ * first failure or refusal, or a spent WIDTH_QUERY_BUDGET_MS, leaves the
+ * remaining entries unknown: a stalled wpa_supplicant would otherwise cost a
+ * 10 s timeout per request. An empty reply (an AP wpa_supplicant no longer
+ * knows) is no failure.
+ */
+static void query_widths(wifi_scanner_t *scanner, char *reply,
+                         scan_result_t *entries, size_t count, int link_failed)
+{
+    const char     *stop = NULL;
+    struct timespec first = { 0, 0 };
+    size_t          asked = 0;
+    size_t          known = 0;
+    size_t          i;
+
+    if (link_failed) {
+        stop = "link query failed";
+    }
+    for (i = 0; stop == NULL && i < count; i++) {
+        char            cmd[BSSID_STR_LEN + 32];
+        size_t          reply_len = WPA_REPLY_BUF_SIZE - 1;
+        struct timespec now;
+        int             n;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (i == 0) {
+            first = now;
+        } else if (ts_diff_ns(&now, &first) >= (int64_t)WIDTH_QUERY_BUDGET_MS * 1000000) {
+            stop = "budget";
+            break;
+        }
+        n = snprintf(cmd, sizeof(cmd), "BSS %s MASK=0x402", entries[i].bssid);
+        if (n < 0 || (size_t)n >= sizeof(cmd) ||
+            send_command(scanner, cmd, reply, &reply_len, "BSS") != 0) {
+            stop = "request failed";
+            break;
+        }
+        if (strncmp(reply, "FAIL", 4) == 0 || strncmp(reply, "UNKNOWN COMMAND", 15) == 0) {
+            stop = "request refused";
+            break;
+        }
+        asked++;
+        /* A reply that fills the buffer may be cut, and its prefix can parse
+           to a wrong width. */
+        if (reply_len > 0 && reply_len < WPA_REPLY_BUF_SIZE - 1 &&
+            ap_ies_from_bss_reply(reply, entries[i].bssid, entries[i].freq_mhz,
+                                  &entries[i].ies) == 0 &&
+            entries[i].ies.width_mhz != 0) {
+            known++;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    if (!link_failed) {
+        LOG_DBG("Widths: %zu of %zu APs", known, count);
+    }
+    if (stop != NULL) {
+        LOG_WRN("Width requests stopped after %zu of %zu APs: %s", asked, count, stop);
     }
 }
 
@@ -486,6 +570,7 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
     scanner->buffer_cond   = buffer_cond;
     scanner->period_ms     = period_ms;
     scanner->running       = 1;
+    atomic_init(&scanner->width_queries, 0);
 
     scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
     if (!scanner->ctrl_conn) {
@@ -520,7 +605,7 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
         size_t status_len = sizeof(status_reply) - 1;
 
         if (send_command(scanner, "STATUS",
-                             status_reply, &status_len) == 0) {
+                             status_reply, &status_len, NULL) == 0) {
             LOG_INF("wpa_supplicant STATUS at init:\n%s", status_reply);
         } else {
             LOG_WRN("Could not query wpa_supplicant STATUS at init");
@@ -546,6 +631,13 @@ int wifi_scanner_set_wake_tolerance(wifi_scanner_t *scanner, uint32_t tolerance_
     return 0;
 }
 
+void wifi_scanner_set_width_queries(wifi_scanner_t *scanner, int on)
+{
+    if (scanner) {
+        atomic_store(&scanner->width_queries, on != 0);
+    }
+}
+
 int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
 {
     char   reply[64];
@@ -555,7 +647,7 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
         return -1;
     }
     if (send_command(scanner, "GET country",
-                         reply, &reply_len) != 0) {
+                         reply, &reply_len, NULL) != 0) {
         return -1;
     }
 
@@ -624,7 +716,7 @@ void *wifi_scanner_run(void *arg)
         reply_len = sizeof(reply) - 1;
         clock_gettime(CLOCK_MONOTONIC, &scan_start);
 
-        if (send_command(scanner, "SCAN", reply, &reply_len) != 0) {
+        if (send_command(scanner, "SCAN", reply, &reply_len, NULL) != 0) {
             LOG_ERR("Failed to trigger scan, retrying after interval");
             failure = FAIL_SCAN_REQUEST;
             goto sleep;
@@ -648,7 +740,7 @@ void *wifi_scanner_run(void *arg)
         clock_gettime(CLOCK_MONOTONIC, &scan_done);
 
         reply_len = sizeof(reply) - 1;
-        if (send_command(scanner, "SCAN_RESULTS", reply, &reply_len) != 0) {
+        if (send_command(scanner, "SCAN_RESULTS", reply, &reply_len, NULL) != 0) {
             LOG_ERR("Failed to retrieve scan results");
             failure = FAIL_RESULTS;
             goto sleep;
@@ -675,7 +767,11 @@ void *wifi_scanner_run(void *arg)
 
             clock_gettime(CLOCK_MONOTONIC, &now);
             /* Parsed rows are in staging now, so reply is free again. */
-            query_link(scanner, reply, &link);
+            int             link_failed = query_link(scanner, reply, &link) != 0;
+
+            if (atomic_load(&scanner->width_queries)) {
+                query_widths(scanner, reply, scanner->staging, count, link_failed);
+            }
 
             pthread_mutex_lock(scanner->buffer_mutex);
             memcpy(scanner->shared_buffer->entries, scanner->staging,

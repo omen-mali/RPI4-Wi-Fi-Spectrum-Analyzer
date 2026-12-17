@@ -135,6 +135,7 @@ void events_start(const char *iface, const char *country,
 static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
 {
     char   bs[JSON_STR_MAX], ss[JSON_STR_MAX];
+    char   width[8], center[8], stations[8], util[8];
     size_t excluded = 0;
 
     for (size_t i = 0; i < scan->count; i++) {
@@ -143,15 +144,21 @@ static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
         int own = (f & SCAN_OWN) != 0;
         int same_radio = (f & SCAN_SAME_RADIO) != 0;
         int same_router = (f & SCAN_SAME_ROUTER) != 0;
+        int has_width = e->ies.width_mhz != 0 && e->ies.center_mhz != 0;
 
         excluded += (size_t)same_router;
         emit("ap", ",\"cycle\":%llu,\"bssid\":%s,\"ssid\":%s,\"freq\":%u,"
              "\"ch\":%u,\"band\":\"%s\",\"dbm\":%d,\"own\":%s,\"same_radio\":%s,"
-             "\"same_router\":%s}",
+             "\"same_router\":%s,\"width\":%s,\"center\":%s,\"stations\":%s,"
+             "\"utilization\":%s}",
              cycle, json_str(bs, e->bssid), json_str(ss, e->ssid),
              (unsigned)e->freq_mhz, (unsigned)e->channel, band_name(e->band),
              (int)e->signal_dbm, json_bool(own), json_bool(same_radio),
-             json_bool(same_router));
+             json_bool(same_router),
+             json_int(width, sizeof(width), has_width, (long)e->ies.width_mhz),
+             json_int(center, sizeof(center), has_width, (long)e->ies.center_mhz),
+             json_int(stations, sizeof(stations), e->ies.has_load, (long)e->ies.stations),
+             json_int(util, sizeof(util), e->ies.has_load, (long)e->ies.utilization_pct));
     }
     return excluded;
 }

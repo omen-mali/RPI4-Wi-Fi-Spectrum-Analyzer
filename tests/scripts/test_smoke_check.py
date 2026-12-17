@@ -21,6 +21,18 @@ def limits(seconds=180, p99_max_ms=2.0, min_aps=1):
 
 
 PASSING = limits()
+WIDTH_LIMITS = ["--min-widths", "1", "--width-fails-max", "0"]
+WIDE = {"width": 80, "center": 5210}
+
+
+def log_record(level, message):
+    return f"[2026-11-20 19:35:10.000] [{level}] [wifi_scanner.c:529] {message}\n"
+
+
+def stop_line(reason, asked=3, count=9):
+    return log_record("WARN", f"Width requests stopped after {asked} of {count} APs: {reason}")
+
+
 PI_CAPTURE = os.path.join(ROOT, "tests", "fixtures", "jsonl", "pi-capture.jsonl")
 
 
@@ -28,18 +40,18 @@ def event(kind, **fields):
     return json.dumps({"schema": 1, "type": kind, **fields})
 
 
-def cycle_events(n, aps=2):
+def cycle_events(n, aps=2, **ap_fields):
     return ([event("scan", cycle=n, ap_count=aps)]
-            + [event("ap", cycle=n, bssid="b%d" % i) for i in range(aps)]
+            + [event("ap", cycle=n, bssid="b%d" % i, **ap_fields) for i in range(aps)]
             + [event("link", cycle=n), event("channel", cycle=n, ch=1),
                                   event("channel", cycle=n, ch=6), event("analysis", cycle=n)])
 
 
-def whole_run(cycles=16, exit_code=0):
+def whole_run(cycles=16, exit_code=0, **ap_fields):
     """The default is the minimum for the fixture log's 18 completed scans."""
     lines = [event("start")]
     for n in range(1, cycles + 1):
-        lines += cycle_events(2 * n)
+        lines += cycle_events(2 * n, **ap_fields)
     return lines + [event("shutdown", exit_code=exit_code)]
 
 
@@ -426,6 +438,113 @@ class SmokeCheckTest(unittest.TestCase):
     def test_jsonl_fewer_cycles_than_completed_scans_fails(self):
         # The fixture log has 18 completed scans, so at least 16 cycles are needed.
         self.assertEqual(self.check_jsonl(whole_run(cycles=15)), (1, "FAIL jsonl cycles=15, need >= 16"))
+
+    def check_widths(self, lines, *log_extra, limits=WIDTH_LIMITS):
+        """smoke-check.py on the fixture log plus log_extra, and the capture lines."""
+        return self.check(self.log(*log_extra, STOP_OK), *PASSING, "--jsonl", self.jsonl(lines), *limits)
+
+    def test_width_failure_fails(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("request failed"))
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+
+    def test_width_refusal_fails(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("request refused"))
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+
+    def test_link_failure_stop_fails(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("link query failed", 0))
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+
+    def test_unknown_stop_reason_fails(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("something new"))
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+
+    def test_budget_stop_passes_and_is_reported(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("budget"), stop_line("budget", 5))
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=32, budget_stops=2"))
+
+    def test_width_fails_within_max_pass(self):
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("request failed"), stop_line("budget"),
+                                    limits=["--min-widths", "1", "--width-fails-max", "1"])
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=32, budget_stops=1"))
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("request failed"), stop_line("request refused"),
+                                    limits=["--min-widths", "1", "--width-fails-max", "1"])
+        self.assertEqual((rc, out), (1, "FAIL 2 width request stop(s) other than budget, max 1"))
+
+    def test_stop_phrase_in_status_reply_ignored(self):
+        # A multi-line STATUS reply is logged as one record plus continuation lines.
+        reply = (log_record("DEBUG", "STATUS reply: bssid=02:00:00:00:00:10")
+                 + "ssid=Width requests stopped after 3 of 9 APs: request failed\n"
+                 + "Width requests stopped after 3 of 9 APs: request failed\n")
+        rc, out = self.check_widths(whole_run(**WIDE), reply)
+        self.assertEqual(rc, 0, out)
+
+    def test_stop_phrase_in_debug_event_ignored(self):
+        event_line = log_record("DEBUG", "Monitor event: <3>CTRL-EVENT-X Width requests stopped after 3 of 9 APs: request failed")
+        debug_line = log_record("DEBUG", "Width requests stopped after 3 of 9 APs: request failed")
+        embedded = log_record("WARN", "Odd: Width requests stopped after 3 of 9 APs: request failed")
+        rc, out = self.check_widths(whole_run(**WIDE), event_line, debug_line, embedded)
+        self.assertEqual(rc, 0, out)
+
+    def test_no_widths_fails(self):
+        rc, out = self.check_widths(whole_run())
+        self.assertEqual((rc, out), (1, "FAIL widths=0, need >= 1"))
+
+    def test_width_without_center_not_counted(self):
+        for fields in ({"width": 80}, {"width": 80, "center": None}, {"width": 80, "center": "5210"},
+                       {"width": 80, "center": True}, {"width": 30, "center": 5210},
+                       {"width": True, "center": 5210}, {"width": 80.0, "center": 5210},
+                       {"width": None, "center": None}):
+            rc, out = self.check_widths(whole_run(**fields))
+            self.assertEqual((rc, out), (1, "FAIL widths=0, need >= 1"), fields)
+
+    def test_min_widths_counts_ap_events(self):
+        lines = whole_run()
+        lines[2] = event("ap", cycle=2, bssid="b0", **WIDE)
+        rc, out = self.check_widths(lines, limits=["--min-widths", "1", "--width-fails-max", "0"])
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=1, budget_stops=0"))
+        rc, out = self.check_widths(lines, limits=["--min-widths", "2", "--width-fails-max", "0"])
+        self.assertEqual((rc, out), (1, "FAIL widths=1, need >= 2"))
+
+    def test_min_widths_alone_ignores_stops(self):
+        only = ["--min-widths", "1"]
+        rc, out = self.check_widths(whole_run(), limits=only)
+        self.assertEqual((rc, out), (1, "FAIL widths=0, need >= 1"))
+        rc, out = self.check_widths(whole_run(**WIDE), stop_line("request refused"), limits=only)
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=32, budget_stops=0"))
+
+    def test_width_fails_max_alone_ignores_widths(self):
+        only = ["--width-fails-max", "0"]
+        rc, out = self.check_widths(whole_run(), stop_line("request refused"), limits=only)
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+        rc, out = self.check_widths(whole_run(), stop_line("budget"), limits=only)
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=0, budget_stops=1"))
+
+    def test_stop_criterion_is_reported_before_widths(self):
+        rc, out = self.check_widths(whole_run(), stop_line("request refused"))
+        self.assertEqual((rc, out), (1, "FAIL 1 width request stop(s) other than budget, max 0"))
+
+    def test_each_width_counts(self):
+        for width in (20, 40, 80, 160):
+            lines = whole_run()
+            lines[2] = event("ap", cycle=2, bssid="b0", width=width, center=5210)
+            rc, out = self.check_widths(lines)
+            self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=1, budget_stops=0"), width)
+
+    def test_width_on_another_event_type_not_counted(self):
+        lines = whole_run()
+        lines[4] = event("link", cycle=2, **WIDE)
+        rc, out = self.check_widths(lines)
+        self.assertEqual((rc, out), (1, "FAIL widths=0, need >= 1"))
+
+    def test_pass_line_reports_widths(self):
+        rc, out = self.check_widths(whole_run(width=20, center=2437))
+        self.assertEqual((rc, out), (0, "PASS scans=18, p99=0.012ms, aps=17, widths=32, budget_stops=0"))
+
+    def test_width_options_need_jsonl(self):
+        for option in (["--min-widths", "1"], ["--width-fails-max", "0"], WIDTH_LIMITS):
+            rc, out = self.check(self.log(STOP_OK), *PASSING, *option)
+            self.assertEqual(rc, 2, option)
 
     def test_no_jsonl_option_keeps_five_criteria(self):
         rc, out = self.check(self.log(STOP_OK), *PASSING)

@@ -300,7 +300,7 @@ if [ "$NO_PI" = 0 ]; then
     fi
     verdict="$(python3 scripts/smoke-check.py --seconds "$RUN_SECS" --p99-max-ms "$CI_WAKE_P99_MAX_MS" \
         --min-aps "$CI_MIN_APS" --json-out "$OUT/smoke.json" --jsonl "$OUT/pi/smoke.jsonl" \
-        "$OUT/pi/smoke.log")" || true
+        --min-widths "$CI_MIN_WIDTHS" --width-fails-max "$CI_WIDTH_FAILS_MAX" "$OUT/pi/smoke.log")" || true
     echo "$verdict" >"$OUT/smoke-verdict.txt"
     case "$verdict" in
         "PASS "*) post pi/smoke success "${verdict#PASS }"; SMOKE=success ;;

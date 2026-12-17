@@ -29,6 +29,13 @@ the hardware, QNX and Wi-Fi background the code relies on.
   completion can't end the wait. A request that timed out gets a fresh connection, because its late
   reply would be read as the next answer, and a broken monitor is re-attached
   ([libwpactrl's behaviour](PLATFORM.md#wpa_supplicant-and-libwpactrl)).
+- **AP widths and load.** With `-j` or `-J`, the scanner asks for each AP's elements after
+  `SCAN_RESULTS` (`BSS <bssid> MASK=0x402`), at most once per AP and cycle. Requests start only
+  within `WIDTH_QUERY_BUDGET_MS` (1 s) of the first, and the first failure or refusal, or a failed
+  link query, ends them for the cycle, because a stalled wpa_supplicant costs a 10 s timeout per
+  request. The cycle still publishes. Without a reader (no `-j`, or `-J` once its output has failed)
+  no new batch starts, and one already running finishes. What the keys and their nulls mean is in
+  [JSON-OUTPUT.md](JSON-OUTPUT.md).
 - **No allocation in the scan loop.** The scanner and analyzer contexts are allocated once. The loop
   uses fixed buffers, parses replies in place and logs into a static ring, because `malloc()` can
   block. The exception is recovery: `wpa_ctrl_open()` allocates its handle when the scanner opens a
@@ -105,8 +112,9 @@ the hardware, QNX and Wi-Fi background the code relies on.
   partial log can't pass.
 - **Smoke criteria live in `smoke-check.py`**, with tests: enough completed scans for the period the
   app logged (`floor(N * 1000 / P) - 2`), wake latency from logged samples rather than a proxy, a
-  clean shutdown banner, at least one AP and a whole `-j` capture. The limits are in
-  `ci-thresholds.env`.
+  clean shutdown banner, at least one AP, a whole `-j` capture, enough `ap` events with a width, and
+  no width request stopped for a reason other than the budget. Budget stops are exempt: in a crowded
+  place they are the cap working. The limits are in `ci-thresholds.env`.
 - **The Pi run has a watchdog.** macOS has no `timeout(1)`, and a hung SSH session would otherwise
   block with no status. The limit is `--seconds` plus `CI_PI_OVERHEAD` (240 s for upload, sudo,
   startup and fetch). `measure-timing.sh` restores wpa_supplicant's priority from an EXIT trap, so a

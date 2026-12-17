@@ -25,7 +25,7 @@ FIXTURE = os.path.join(ROOT, "tests", "fixtures", "timing", "smoke.txt")
 WHOLE_RUN = ['{"schema": 1, "type": "start"}']
 for _n in range(16):
     WHOLE_RUN += [f'{{"schema": 1, "type": "{t}", "cycle": {_n}{extra}}}'
-                  for t, extra in (("scan", ', "ap_count": 1'), ("ap", ""), ("link", ""),
+                  for t, extra in (("scan", ', "ap_count": 1'), ("ap", ', "width": 80, "center": 5210'), ("link", ""),
                                    ("channel", ""), ("analysis", ""))]
 WHOLE_RUN.append('{"schema": 1, "type": "shutdown", "exit_code": 0}')
 STOP_OK = "[2026-11-20 19:35:24.000] [INFO] [main.c:507] === Wi-Fi Spectrum Analyzer stopped (exit_code=0) ===\n"
@@ -199,12 +199,7 @@ class CiLocalTest(unittest.TestCase):
         write(os.path.join(self.stubs, "gh"), GH)
         write(os.path.join(self.stubs, "ssh"), SSH)
         self.git("init", "-q")
-        self.git("add", "-A")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                 "commit", "-qm", "test")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")      # "pushed"
-        self.sha = self.git("rev-parse", "HEAD")
-        self.out = os.path.join(self.repo, "build", "ci", self.sha)
+        self.commit("-A", "test")
         self.pgids = []
         self.addCleanup(self.kill_groups)
 
@@ -223,6 +218,20 @@ class CiLocalTest(unittest.TestCase):
         lines[hits[0]] = new + "\n"
         with open(path, "w") as f:
             f.writelines(lines)
+
+    def commit(self, add, message):
+        """Stage with `git add add`, commit and "push" (origin/main is HEAD), and point sha and out at it."""
+        self.git("add", add)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", message)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.out = os.path.join(self.repo, "build", "ci", self.sha)
+
+    def commit_edits(self):
+        """Commit what edit_line changed since the last commit, which ci-local.sh needs. Tracked
+        files only, so a first run's build output stays out."""
+        self.commit("-u", "edit")
 
     def kill_groups(self):
         """KILL whatever is left of every run's process group."""
@@ -339,6 +348,24 @@ class CiLocalTest(unittest.TestCase):
         rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_CAPTURE="nojsonl")
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.verdict(), "FAIL no jsonl (smoke.jsonl)")
+
+    def test_width_thresholds_reach_smoke_check(self):
+        self.edit_line("scripts/ci-thresholds.env", "CI_MIN_WIDTHS=1", "CI_MIN_WIDTHS=17")
+        self.commit_edits()
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.verdict(), "FAIL widths=16, need >= 17")
+
+    def test_width_fails_max_reaches_smoke_check(self):
+        stop = ("[2026-11-20 19:35:10.000] [WARN] [wifi_scanner.c:529] "
+                "Width requests stopped after 3 of 9 APs: request failed\n")
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_STOP=stop + STOP_OK)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.verdict(), "FAIL 1 width request stop(s) other than budget, max 0")
+        self.edit_line("scripts/ci-thresholds.env", "CI_WIDTH_FAILS_MAX=0", "CI_WIDTH_FAILS_MAX=1")
+        self.commit_edits()
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_STOP=stop + STOP_OK)
+        self.assertEqual(rc, 0, out)
 
     def test_failing_verdict_posts_failure(self):
         rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_CAPTURE="failing")

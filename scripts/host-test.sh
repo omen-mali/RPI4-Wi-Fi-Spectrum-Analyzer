@@ -14,6 +14,9 @@
 # Environment overrides (macOS only):
 #   CONTAINER_RUNTIME  container | docker     (default: auto-detect)
 #   QNX_BUILD_IMAGE    image tag              (default: qnx800-build:latest)
+#
+# WSA_UPDATE_GOLDEN=1 rewrites tests/fixtures/jsonl instead of comparing. It
+# takes effect on Linux too, and on macOS it is passed into the container.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -63,7 +66,11 @@ if [ "$(uname -s)" = Darwin ]; then
         "$RUNTIME" build "${PLATFORM[@]}" -t "$IMAGE" \
             -f "$REPO/docker/Containerfile" "$REPO/docker"
     fi
-    exec "$RUNTIME" run --rm "${PLATFORM[@]}" -v "$REPO:/work" -w /work \
+    ENV_ARGS=()
+    if [ -n "${WSA_UPDATE_GOLDEN:-}" ]; then
+        ENV_ARGS=(-e "WSA_UPDATE_GOLDEN=$WSA_UPDATE_GOLDEN")
+    fi
+    exec "$RUNTIME" run --rm "${PLATFORM[@]}" ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -v "$REPO:/work" -w /work \
         "$IMAGE" scripts/host-test.sh "$CC_NAME" "$SAN"
 fi
 

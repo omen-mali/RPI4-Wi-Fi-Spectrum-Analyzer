@@ -21,6 +21,13 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "timing", "smoke.txt")
+# 16 whole cycles: the fixture log has 18 completed scans.
+WHOLE_RUN = ['{"schema": 1, "type": "start"}']
+for _n in range(16):
+    WHOLE_RUN += [f'{{"schema": 1, "type": "{t}", "cycle": {_n}{extra}}}'
+                  for t, extra in (("scan", ', "ap_count": 1'), ("ap", ', "width": 80, "center": 5210'), ("link", ""),
+                                   ("channel", ""), ("analysis", ""))]
+WHOLE_RUN.append('{"schema": 1, "type": "shutdown", "exit_code": 0}')
 STOP_OK = "[2026-11-20 19:35:24.000] [INFO] [main.c:507] === Wi-Fi Spectrum Analyzer stopped (exit_code=0) ===\n"
 
 # The real scripts ci-local.sh runs or sources. The rest are stubs below.
@@ -44,9 +51,11 @@ echo "$#:$*" >>"$STUB_LOG/deploy-args.txt"
 echo deployed
 """
 # STUB_CAPTURE picks the capture's behaviour:
-#   pass      a complete smoke log
+#   pass      a complete smoke log and smoke.jsonl
+#   nojsonl   a complete smoke log without smoke.jsonl
 #   failing   a log without the clean-stop banner, so smoke-check says FAIL
-#   fail      a complete log, then exit 3 (the log must not be judged)
+#   fail      a complete log, then exit 4 (the log must not be judged)
+#   rawleft   a complete log and smoke.jsonl, then exit 3 (the Pi's *.jsonl couldn't be deleted)
 #   early     exit 130 at once without writing anything (not a timeout)
 #   hang      like measure-timing.sh: a TERM trap and a foreground child, so
 #             the trap only runs once the child is gone
@@ -69,18 +78,21 @@ write_log() {
     mkdir -p "$MEASURE_LOCAL_DIR"
     { cat "$STUB_FIXTURE"; printf '%s' "$1"; } >"$MEASURE_LOCAL_DIR/smoke.log"
 }
+write_jsonl() { cp "$STUB_JSONL" "$MEASURE_LOCAL_DIR/smoke.jsonl"; }
 event start
 case "${STUB_CAPTURE:-pass}" in
-  pass) write_log "$STUB_STOP" ;;
-  failing) write_log "" ;;
-  fail) write_log "$STUB_STOP"; exit 3 ;;
+  pass) write_log "$STUB_STOP"; write_jsonl ;;
+  nojsonl) write_log "$STUB_STOP" ;;
+  failing) write_log ""; write_jsonl ;;
+  fail) write_log "$STUB_STOP"; write_jsonl; exit 4 ;;
+  rawleft) write_log "$STUB_STOP"; write_jsonl; exit 3 ;;
   early) exit 130 ;;
   hang)
     trap 'event TERM; exit 143' TERM
     sleep 1000
     event carried-on ;;
   finishes)
-    trap 'event TERM; exit 3' TERM
+    trap 'event TERM; exit 4' TERM
     sleep 1000 ;;
   stubborn)
     trap 'event TERM' TERM
@@ -182,15 +194,12 @@ class CiLocalTest(unittest.TestCase):
         write(os.path.join(self.repo, "CHANGELOG.md"), "## [9.9.9]\n\n- Later\n\n## [0.2.0]\n\n- First\n", 0o644)
         self.eula = os.path.join(self.dir, "eula.txt")
         write(self.eula, "EULA\n", 0o644)
+        self.jsonl = os.path.join(self.dir, "smoke.jsonl")
+        write(self.jsonl, "".join(line + "\n" for line in WHOLE_RUN), 0o644)
         write(os.path.join(self.stubs, "gh"), GH)
         write(os.path.join(self.stubs, "ssh"), SSH)
         self.git("init", "-q")
-        self.git("add", "-A")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                 "commit", "-qm", "test")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")      # "pushed"
-        self.sha = self.git("rev-parse", "HEAD")
-        self.out = os.path.join(self.repo, "build", "ci", self.sha)
+        self.commit("-A", "test")
         self.pgids = []
         self.addCleanup(self.kill_groups)
 
@@ -210,6 +219,20 @@ class CiLocalTest(unittest.TestCase):
         with open(path, "w") as f:
             f.writelines(lines)
 
+    def commit(self, add, message):
+        """Stage with `git add add`, commit and "push" (origin/main is HEAD), and point sha and out at it."""
+        self.git("add", add)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", message)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.out = os.path.join(self.repo, "build", "ci", self.sha)
+
+    def commit_edits(self):
+        """Commit what edit_line changed since the last commit, which ci-local.sh needs. Tracked
+        files only, so a first run's build output stays out."""
+        self.commit("-u", "edit")
+
     def kill_groups(self):
         """KILL whatever is left of every run's process group."""
         for pgid in self.pgids:
@@ -228,6 +251,7 @@ class CiLocalTest(unittest.TestCase):
             "STUB_REPO": self.repo,
             "STUB_FIXTURE": FIXTURE,
             "STUB_STOP": STOP_OK,
+            "STUB_JSONL": self.jsonl,
         })
         env.update(stub_env)
         p = subprocess.Popen(["bash", "scripts/ci-local.sh", *args], cwd=self.repo, env=env,
@@ -320,6 +344,29 @@ class CiLocalTest(unittest.TestCase):
         self.assertTrue(self.verdict().startswith("PASS scans=18"), self.verdict())
         self.assertTrue(os.path.exists(os.path.join(self.out, "smoke.json")))
 
+    def test_smoke_check_gets_the_jsonl(self):
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_CAPTURE="nojsonl")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.verdict(), "FAIL no jsonl (smoke.jsonl)")
+
+    def test_width_thresholds_reach_smoke_check(self):
+        self.edit_line("scripts/ci-thresholds.env", "CI_MIN_WIDTHS=1", "CI_MIN_WIDTHS=17")
+        self.commit_edits()
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.verdict(), "FAIL widths=16, need >= 17")
+
+    def test_width_fails_max_reaches_smoke_check(self):
+        stop = ("[2026-11-20 19:35:10.000] [WARN] [wifi_scanner.c:529] "
+                "Width requests stopped after 3 of 9 APs: request failed\n")
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_STOP=stop + STOP_OK)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.verdict(), "FAIL 1 width request stop(s) other than budget, max 0")
+        self.edit_line("scripts/ci-thresholds.env", "CI_WIDTH_FAILS_MAX=0", "CI_WIDTH_FAILS_MAX=1")
+        self.commit_edits()
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_STOP=stop + STOP_OK)
+        self.assertEqual(rc, 0, out)
+
     def test_failing_verdict_posts_failure(self):
         rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_CAPTURE="failing")
         self.assertEqual(rc, 1, out)
@@ -333,8 +380,22 @@ class CiLocalTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         context, state, desc = self.last_post()
         self.assertEqual((context, state), ("pi/smoke", "error"))
-        self.assertIn("Pi run failed (exit 3)", desc)
+        self.assertIn("Pi run failed (exit 4)", desc)
         self.assertFalse(os.path.exists(os.path.join(self.out, "smoke-verdict.txt")))
+
+    def test_undeleted_jsonl_posts_the_verdict_then_fails(self):
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", STUB_CAPTURE="rawleft")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.last_post()[:2], ("pi/smoke", "success"))
+        self.assertIn("raw -j capture is still on the Pi", out)
+
+    def test_undeleted_jsonl_blocks_a_release(self):
+        self.tag_pushed("v0.2.0")
+        rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "180", "--release", STUB_CAPTURE="rawleft",
+                                 WSA_QNX_DEMO_EULA=self.eula)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("--release: the raw -j capture is still on the Pi, not publishing", out)
+        self.assertEqual(self.read_lines("releases.txt"), [])
 
     def test_capture_ending_by_itself_isnt_a_timeout(self):
         rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "10", STUB_CAPTURE="early")
@@ -343,12 +404,12 @@ class CiLocalTest(unittest.TestCase):
         self.assertIn("Pi run failed (exit 130)", self.last_post()[2])
 
     def test_capture_finishing_after_the_deadline_isnt_a_timeout(self):
-        # The marker is written, but the capture ends with its own status (3),
+        # The marker is written, but the capture ends with its own status (4),
         # not from the signal: it's reported as a failed run.
         rc, out, _ = self.run_ci("--pi", "u@h", "--seconds", "10", STUB_CAPTURE="finishes")
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.last_post()[:2], ("pi/smoke", "error"))
-        self.assertIn("Pi run failed (exit 3)", self.last_post()[2])
+        self.assertIn("Pi run failed (exit 4)", self.last_post()[2])
         self.assertIn("TERM", self.events())
         self.assert_nothing_left()
 

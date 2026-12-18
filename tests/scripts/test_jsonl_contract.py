@@ -1,4 +1,4 @@
-"""Checks every tests/fixtures/jsonl capture against docs/JSON-OUTPUT.md."""
+"""Checks every tests/fixtures/jsonl capture against docs/jsonl.schema.json."""
 
 import glob
 import json
@@ -6,47 +6,25 @@ import os
 import re
 import unittest
 
+from jsonl_schema import fits, key_table, load, required, schema_number
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CAPTURES = sorted(glob.glob(os.path.join(ROOT, "tests", "fixtures", "jsonl", "*.jsonl")))
 
-# Keys after schema and type, in wire order, with docs/JSON-OUTPUT.md's types.
-# A trailing "?" means the value can be null.
-KEYS = {
-    "start": [("version", "str"), ("iface", "str"), ("country", "str"),
-              ("radio_country", "str?"), ("period_ms", "int"), ("wake_tolerance_ns", "int")],
-    "scan": [("cycle", "int"), ("mono_ms", "int"), ("scan_ms", "int"), ("ap_count", "int"),
-             ("truncated", "bool")],
-    "ap": [("cycle", "int"), ("bssid", "str"), ("ssid", "str"), ("freq", "int"), ("ch", "int"),
-           ("band", "str"), ("dbm", "int"), ("own", "bool"), ("same_radio", "bool"),
-           ("same_router", "bool")],
-    "link": [("cycle", "int"), ("connected", "bool"), ("wpa_state", "str"), ("bssid", "str?"),
-             ("ssid", "str?"), ("freq", "int?"), ("rssi", "int?"), ("linkspeed", "int?")],
-    "channel": [("cycle", "int"), ("ch", "int"), ("freq", "int"), ("band", "str"), ("aps", "int"),
-                ("avg_dbm", "int?"), ("max_dbm", "int?"), ("score", "num")],
-    "analysis": [("cycle", "int"), ("best_24_ch", "int?"), ("best_24_score", "num?"),
-                 ("best_5_ch", "int?"), ("best_5_score", "num?"), ("excluded_bssid", "str?"),
-                 ("excluded_aps", "int")],
-    "scan_failed": [("cycle", "int"), ("reason", "str")],
-    "overrun": [("skipped", "int"), ("total", "int")],
-    "dropped": [("count", "int")],
-    "shutdown": [("exit_code", "int")],
-}
+SCHEMA = load()
+KEYS = key_table(SCHEMA)
+NUMBER = schema_number(SCHEMA)
 
-TYPES = {"int": int, "num": (int, float), "str": str, "bool": bool}
+# Keys a release added after 2.0.0. A capture from an older release lacks them all.
+ADDED_IN = {"ap": {"width": (2, 1, 0), "center": (2, 1, 0), "stations": (2, 1, 0),
+                   "utilization": (2, 1, 0)}}
+WIDTHS = (20, 40, 80, 160)
+
 ORDER = {"scan": 0, "ap": 1, "link": 2, "channel": 3, "analysis": 4}
 ANON_SSID = re.compile(r"^(net-\d{2,})?$")
 # Written by tests/test_events.c from synthetic SSIDs that exercise escaping.
 SYNTHETIC_SSIDS = {"escaped-cycle.jsonl"}
-
-
-def type_ok(value, spec):
-    if spec.endswith("?"):
-        if value is None:
-            return True
-        spec = spec[:-1]
-    return isinstance(value, TYPES[spec]) and (spec == "bool" or not isinstance(value, bool))
 
 
 def type_of(e):
@@ -57,18 +35,59 @@ def cycle_of(group):
     return next(e["cycle"] for _, e in group if e["type"] != "dropped")
 
 
-def event_problems(e):
-    """What's wrong with one event's schema, type, keys and value types."""
+def version_of(start):
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", start.get("version", "")) \
+        if isinstance(start, dict) and isinstance(start.get("version"), str) else None
+    return tuple(int(n) for n in m.groups()) if m else None
+
+
+def placed(band, freq, width, center):
+    """The parser's rule: a 20 MHz centre is the primary, a wider one is an odd multiple of 10 MHz
+    from it and within the channel. 2.4 GHz has no 80 or 160 MHz."""
+    dist = abs(freq - center)
+    if width == 20:
+        return dist == 0
+    return (band == "5" or width == 40) and dist % 20 == 10 and dist <= width // 2 - 10
+
+
+def ap_value_problems(e):
+    out = []
+    if e["width"] not in WIDTHS + (None,):
+        out.append("width %r isn't 20, 40, 80, 160 or null" % (e["width"],))
+    if (e["width"] is None) != (e["center"] is None):
+        out.append("width and center aren't null together")
+    elif e["width"] in WIDTHS and not placed(e["band"], e["freq"], e["width"], e["center"]):
+        out.append("center %d and width %d don't contain freq %d"
+                   % (e["center"], e["width"], e["freq"]))
+    if (e["stations"] is None) != (e["utilization"] is None):
+        out.append("stations and utilization aren't null together")
+    elif e["utilization"] is not None and not 0 <= e["utilization"] <= 100:
+        out.append("utilization %d isn't 0 to 100" % e["utilization"])
+    if e["stations"] is not None and e["stations"] < 0:
+        out.append("stations %d is negative" % e["stations"])
+    return out
+
+
+def event_problems(e, version=None):
+    """What's wrong with one event's schema, type, keys and value types.
+
+    version is the stream's start version: keys added after it may all be missing.
+    """
     if not isinstance(e, dict) or list(e)[:2] != ["schema", "type"]:
         return ["doesn't start with schema and type"]
-    if not type_ok(e["schema"], "int") or e["schema"] != 1:
-        return ["schema isn't 1"]
+    if not fits(e["schema"], "int") or e["schema"] != NUMBER:
+        return ["schema isn't %d" % NUMBER]
     if not isinstance(e["type"], str) or e["type"] not in KEYS:
         return ["unknown type %r" % (e["type"],)]
     keys = KEYS[e["type"]]
-    if list(e)[2:] != [k for k, _ in keys]:
+    added = ADDED_IN.get(e["type"], {})
+    older = [k for k, v in added.items() if version is not None and version < v]
+    if list(e)[2:] not in ([k for k, _ in keys], [k for k, _ in keys if k not in older]):
         return ["keys %s, want %s" % (list(e)[2:], [k for k, _ in keys])]
-    return ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if not type_ok(e[k], t)]
+    out = ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if k in e and not fits(e[k], t)]
+    if not out and e["type"] == "ap" and "width" in e:
+        out = ap_value_problems(e)
+    return out
 
 
 def cycle_problems(group):
@@ -103,8 +122,10 @@ def cycle_problems(group):
 def stream_problems(events):
     """What's wrong with a whole stream, as "line N: ..." strings."""
     out, groups, cur, last_cycle = [], [], None, None
+    start = events[0] if events and type_of(events[0]) == "start" else None
+    version = version_of(start)
     for n, e in enumerate(events, 1):
-        bad = event_problems(e)
+        bad = event_problems(e, version)
         if bad:
             out += ["line %d: %s" % (n, p) for p in bad]
             continue
@@ -167,7 +188,8 @@ DEFAULTS = {
               "period_ms": 10000, "wake_tolerance_ns": 0},
     "scan": {"cycle": 1, "mono_ms": 1, "scan_ms": 1, "ap_count": 1, "truncated": False},
     "ap": {"cycle": 1, "bssid": "02:00:00:00:00:10", "ssid": "net-01", "freq": 2412, "ch": 1,
-           "band": "2.4", "dbm": -40, "own": True, "same_radio": True, "same_router": True},
+           "band": "2.4", "dbm": -40, "own": True, "same_radio": True, "same_router": True,
+           "width": None, "center": None, "stations": None, "utilization": None},
     "link": {"cycle": 1, "connected": True, "wpa_state": "COMPLETED", "bssid": "02:00:00:00:00:10",
              "ssid": "net-01", "freq": 2412, "rssi": None, "linkspeed": None},
     "channel": {"cycle": 1, "ch": 1, "freq": 2412, "band": "2.4", "aps": 0, "avg_dbm": None,
@@ -201,6 +223,13 @@ class JsonlContractTest(unittest.TestCase):
             self.assertEqual([t for t in types if t in ("start", "shutdown")],
                              ["start", "shutdown"], name)
 
+    def test_pi_widths_has_wide(self):
+        aps = [e for e in EVENTS["pi-widths.jsonl"] if e["type"] == "ap"]
+        self.assertTrue(aps)
+        for e in aps:
+            self.assertLessEqual(set(ADDED_IN["ap"]), set(e), e)
+        self.assertTrue(any((e["width"] or 0) > 20 for e in aps))
+
     def test_anonymized(self):
         for name, events in EVENTS.items():
             for n, e in enumerate(events, 1):
@@ -222,6 +251,9 @@ class CheckerTest(unittest.TestCase):
                                           ("shutdown", {})]
         self.assertEqual(stream_problems(stream(*good)), [])
         self.assertEqual(stream_problems(stream(*good[:-1], ("dropped", {}))), [])
+
+    def test_band_values(self):
+        self.assertBroken([CYCLE[0], ("ap", {"band": "6"})] + CYCLE[2:], "isn't band")
 
     def test_lost_scan_link_or_analysis_pass(self):
         nxt = [(t, {"cycle": 2}) for t, _ in CYCLE]
@@ -273,6 +305,101 @@ class CheckerTest(unittest.TestCase):
 
     def test_overrun_placement(self):
         self.assertBroken([("overrun", {}), ("channel", {})], "overrun not followed")
+
+    def without_added(self, *specs):
+        events = stream(*specs)
+        for e in events:
+            if e["type"] == "ap":
+                for k in ADDED_IN["ap"]:
+                    del e[k]
+        return events
+
+    def test_older_stream_may_omit_added_keys(self):
+        for version in ("1.0.1", "2.0.0", "2.0.1"):
+            events = self.without_added(("start", {"version": version}), *CYCLE)
+            self.assertEqual(stream_problems(events), [], version)
+        self.assertEqual(stream_problems(stream(("start", {"version": "2.0.0"}), *CYCLE)), [])
+
+    def test_older_stream_with_some_added_keys_fails(self):
+        events = stream(("start", {"version": "2.0.0"}), *CYCLE)
+        for e in events:
+            if e["type"] == "ap":
+                for k in ("center", "stations", "utilization"):
+                    del e[k]
+        self.assertTrue(any("keys" in p for p in stream_problems(events)))
+
+    def test_current_stream_needs_added_keys(self):
+        for first in ([("start", {"version": "2.1.0"})], [("start", {"version": "2.1.1"})],
+                      [("start", {"version": "2.10.0"})], []):
+            events = self.without_added(*first, *CYCLE)
+            self.assertTrue(any("keys" in p for p in stream_problems(events)), first)
+
+    def test_values_are_checked_in_versioned_streams(self):
+        for version in ("2.0.0", "2.1.0"):
+            events = stream(("start", {"version": version}), CYCLE[0],
+                            ("ap", {"width": 30, "center": 2412}), *CYCLE[2:])
+            self.assertTrue(any("width 30" in p for p in stream_problems(events)), version)
+
+    def test_added_in_matches_schema(self):
+        req = required(SCHEMA)
+        for t, keys in KEYS.items():
+            optional = {k for k, _ in keys} - req[t]
+            self.assertEqual(set(ADDED_IN.get(t, {})), optional, t)
+        for k in ADDED_IN["ap"]:
+            self.assertEqual(dict(KEYS["ap"])[k], "int?", k)
+
+    def test_width_values(self):
+        for w in (30, 0):
+            self.assertBroken([CYCLE[0], ("ap", {"width": w, "center": 2412})] + CYCLE[2:],
+                              "width")
+        for w, c in ((20, 5180), (40, 5190), (80, 5210), (160, 5250)):
+            self.assertEqual(stream_problems(stream(
+                CYCLE[0], ("ap", {"band": "5", "freq": 5180, "width": w, "center": c}),
+                *CYCLE[2:])), [], w)
+        self.assertEqual(stream_problems(stream(
+            CYCLE[0], ("ap", {"freq": 2437, "width": 40, "center": 2447}), *CYCLE[2:])), [])
+
+    def test_width_and_center_null_together(self):
+        self.assertBroken([CYCLE[0], ("ap", {"width": 20})] + CYCLE[2:], "width and center")
+        self.assertBroken([CYCLE[0], ("ap", {"center": 2412})] + CYCLE[2:], "width and center")
+
+    def test_center_must_contain_freq(self):
+        def ap(freq, width, center, band="5"):
+            return stream_problems(stream(CYCLE[0], ("ap", {
+                "band": band, "freq": freq, "width": width, "center": center}), *CYCLE[2:]))
+
+        for freq in (5180, 5240):
+            self.assertEqual(ap(freq, 80, 5210), [], freq)
+        broken = (
+            (5180, 80, 5290),        # beyond the channel
+            (5180, 80, 5100),        # beyond the channel, below
+            (5160, 80, 5210),        # odd multiple of 10 past the 10 MHz margin
+            (5260, 80, 5210),        # the same, above
+            (5175, 80, 5210),        # not an odd multiple of 10
+            (5245, 80, 5210),
+            (5180, 80, 5180),        # centred on its own primary
+            (5180, 80, 5200),        # an even multiple of 10
+            (5180, 20, 5190),        # 20 MHz centre must be the primary
+        )
+        for case in broken:
+            self.assertTrue(any("don't contain freq" in p for p in ap(*case)), case)
+        for case in ((2437, 40, 2437), (2437, 80, 2447), (2437, 80, 2437), (2437, 160, 2447)):
+            self.assertTrue(any("don't contain freq" in p for p in ap(*case, band="2.4")), case)
+
+    def test_utilization_range(self):
+        for u in (101, -1):
+            self.assertBroken([CYCLE[0], ("ap", {"stations": 1, "utilization": u})]
+                              + CYCLE[2:], "utilization")
+        for load in ({"stations": 0, "utilization": 0}, {"stations": 1, "utilization": 100}):
+            self.assertEqual(stream_problems(stream(CYCLE[0], ("ap", load), *CYCLE[2:])), [])
+
+    def test_stations_not_negative(self):
+        self.assertBroken([CYCLE[0], ("ap", {"stations": -1, "utilization": 5})] + CYCLE[2:],
+                          "negative")
+
+    def test_load_keys_null_together(self):
+        self.assertBroken([CYCLE[0], ("ap", {"stations": 1})] + CYCLE[2:], "stations and")
+        self.assertBroken([CYCLE[0], ("ap", {"utilization": 1})] + CYCLE[2:], "stations and")
 
     def test_events_checked_alone(self):
         e = stream(("dropped", {}))[0]

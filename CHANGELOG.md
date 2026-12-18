@@ -8,6 +8,21 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-18
+
+### Added
+- `docs/jsonl.schema.json` describes the `-j` events as JSON Schema.
+- `measure-timing.sh` has a `json` profile: `json-idle` and `json-load`, both with `-j`.
+- `ap` events end with `width`, `center`, `stations` and `utilization`, read from each AP's
+  elements (`docs/JSON-OUTPUT.md`). Captures from older releases lack them.
+- `smoke-check.py --min-widths K --width-fails-max M` (both need `--jsonl`) fails a run with fewer than
+  K `ap` events with a width over the run, or more than M width request stops for a reason other than
+  the time budget. `ci-local.sh` passes the limits in `scripts/ci-thresholds.env`.
+
+### Changed
+- The Pi smoke run uses `-j`, and `smoke-check.py --jsonl` fails it on a broken capture. The Pi's
+  run folder is private, and its `*.jsonl` are deleted after a successful fetch.
+
 ## [2.0.0] - 2026-12-13
 
 ### Added
@@ -115,7 +130,8 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v0.2.0...v1.0.0

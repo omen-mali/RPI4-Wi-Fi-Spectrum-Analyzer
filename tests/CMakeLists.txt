@@ -47,6 +47,7 @@ endfunction()
 wsa_add_test(test_regdomain)
 wsa_add_test(test_channel_analyzer)
 wsa_add_test(test_scan_parse)
+wsa_add_test(test_ap_ies)
 wsa_add_test(test_schedule)
 wsa_add_test(test_events)
 
@@ -55,7 +56,8 @@ wsa_add_test(test_events)
 # defines every wifi_scanner_* symbol, so the linker never pulls the copy in
 # wsa_core (archive members are only pulled for unresolved symbols).
 wsa_add_test(test_scanner ${CMAKE_SOURCE_DIR}/src/wifi_scanner.c)
-target_compile_definitions(test_scanner PRIVATE SCAN_COMPLETE_TIMEOUT_MS=300)
+target_compile_definitions(test_scanner PRIVATE SCAN_COMPLETE_TIMEOUT_MS=300
+                                            WIDTH_QUERY_BUDGET_MS=200)
 
 wsa_add_test(test_logger)
 wsa_add_test(test_logger_events)

@@ -13,15 +13,19 @@
 #   followup  hr-idle         no load   (unchanged)  -T 1000
 #             hr-load         NCPU hogs (unchanged)  -T 1000
 #             hr-load-wpa14   NCPU hogs 14r          -T 1000
-#   smoke     smoke           no load   (unchanged)  -    (scripts/ci-local.sh)
+#   smoke     smoke           no load   (unchanged)  -j   (scripts/ci-local.sh)
+#   json      json-idle       no load   (unchanged)  -j
+#             json-load       NCPU hogs (unchanged)  -j
 #
 # "NCPU hogs" are busy loops at the user's default priority (10 RR): below the
 # scanner (FIFO 15) and equal to the analyzer thread and wpa_supplicant (RR 10).
 # A changed wpa_supplicant priority is restored to WPA_DEFAULT_PRIO after the
 # phase and on any exit path.
 #
-# Output: ~/measure/<run>/{env.txt,<phase>.log,<phase>.pidin.txt,...}, where
-# <run> is WSA_RUN_ID (scripts/measure-timing.sh sets it) or a timestamp.
+# Output: ~/measure/<run>/{env.txt,<phase>.log,<phase>.jsonl,<phase>.pidin.txt,...},
+# where <run> is WSA_RUN_ID (scripts/measure-timing.sh sets it) or a timestamp.
+# <phase>.jsonl is the app's stdout (-j), removed when empty. It holds every
+# nearby network's name and address, so the run folder is private to the user.
 
 DUR=${1:-600}
 NCPU=${2:-4}
@@ -44,11 +48,13 @@ case "$RUN_ID" in
 esac
 
 case "$PROFILE" in
-    default|followup|smoke) ;;
-    *) echo "error: unknown profile '$PROFILE' (default|followup|smoke)"; exit 2 ;;
+    default|followup|smoke|json) ;;
+    *) echo "error: unknown profile '$PROFILE' (default|followup|smoke|json)"; exit 2 ;;
 esac
 
+umask 077
 mkdir -p "$OUT" || exit 1
+chmod 700 "$OUT" || exit 1
 [ -x "$APP" ] || { echo "error: $APP missing -- run scripts/deploy.sh"; exit 1; }
 
 echo ">> sudo is needed (wpa_supplicant socket + RT priorities)"
@@ -131,10 +137,13 @@ run_phase() {
         sleep 2
     fi
 
+    # A stale file would keep its old, wider permissions.
+    rm -f "$OUT/$name.jsonl"
+
     # The log is written by this shell, so it belongs to the login user like
     # the other files here.
     # shellcheck disable=SC2024
-    sudo -n "$APP" "$@" >"$OUT/$name.log" 2>&1 &
+    sudo -n "$APP" "$@" >"$OUT/$name.jsonl" 2>"$OUT/$name.log" &
     app=$!
     sleep 8
     # Thread priorities/policies as actually applied (e.g. 15f, 10r).
@@ -150,6 +159,7 @@ run_phase() {
     sleep $((DUR - 8))
     sudo -n slay -Q -f -s SIGINT wifi_spectrum_analyzer >/dev/null 2>&1
     wait $app || true
+    [ -s "$OUT/$name.jsonl" ] || rm -f "$OUT/$name.jsonl"
 
     stop_load
     restore_wpa_prio
@@ -167,7 +177,11 @@ case "$PROFILE" in
         run_phase hr-load-wpa14 1 14r -T 1000
         ;;
     smoke)
-        run_phase smoke         0 -
+        run_phase smoke         0 -   -j
+        ;;
+    json)
+        run_phase json-idle     0 -   -j
+        run_phase json-load     1 -   -j
         ;;
 esac
 

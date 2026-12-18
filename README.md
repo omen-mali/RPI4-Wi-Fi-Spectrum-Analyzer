@@ -10,7 +10,7 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- wifi_scanner.c       Polls wpa_supplicant for scan data (SCHED_FIFO thread)
   |     |
-  |     +-- wpa_ctrl API   libwpactrl-2.11 (SCAN, SCAN_RESULTS, STATUS, SIGNAL_POLL)
+  |     +-- wpa_ctrl API   libwpactrl-2.11 (SCAN, SCAN_RESULTS, STATUS, SIGNAL_POLL, BSS)
   |
   +-- channel_analyzer.c   Scores channels, picks optimal (SCHED_RR thread)
   |     |
@@ -179,7 +179,7 @@ of its JSON output closes the pipe.
 | `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | The reply nearly filled the analyzer's 4096-byte buffer (about 50-60 APs), so the AP list is probably cut short (#12). |
 | `wpa_ctrl_request('SCAN_RESULTS') timed out` on every cycle | Too many APs nearby for QNX's socket limit ([threshold and workaround](docs/QNX-TARGET.md#wpa_supplicant)). |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
-| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. |
+| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. With `-j` or `-J` allow at least 1 s more for the AP width requests. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
 
 ## Testing and CI
@@ -237,7 +237,7 @@ settings come from `local.env` (see `local.env.example`), and the pass limits ar
 | Status | Success means | Error means |
 | --- | --- | --- |
 | `qnx/build` | `scripts/qnx-build.sh clean` built the binary (size and warning count in the description) | `ci-local.sh` was interrupted |
-| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
+| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, at least one AP, a whole `-j` capture, at least one AP with a channel width, and no width request stopped for a reason other than its time budget (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
 
 The full report (build output, the Pi's logs, the verdict) goes to `build/ci/<sha>/`. Nothing under
 `build/` is committed. A rerun on the same commit replaces the earlier Pi capture, so a verdict is
@@ -247,8 +247,9 @@ always about this run. The Pi run may take `--seconds` plus `CI_PI_OVERHEAD` (in
 `ci-local.sh` exits with:
 
 - `0` when every check passed, or when the Pi was unreachable without `--release`
-- `1` when a check failed, the Pi run timed out or came back incomplete, or a status couldn't be
-  posted to GitHub
+- `1` when a check failed, the Pi run timed out or came back incomplete, a status couldn't be
+  posted to GitHub, or the Pi's raw `-j` capture couldn't be deleted (the verdict is still posted,
+  and no release is published)
 - `130` when interrupted
 - gh's own status when publishing a release fails
 
@@ -355,6 +356,7 @@ committing it.
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
+│   ├── ap_ies.h                      AP width and load from BSS elements
 │   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
 │   ├── scan_parse.h                  wpa_supplicant reply parsing, router matching
@@ -366,6 +368,7 @@ committing it.
 │   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
+│   ├── ap_ies.c                      BSS reply elements to width, center, load
 │   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
 │   ├── scan_parse.c                  Scan rows, STATUS and SIGNAL_POLL -> structs
@@ -391,7 +394,7 @@ committing it.
 
 ## Extending the Project
 
-- **40/80/160 MHz channel widths**: Score bonded channels by their combined interference.
+- **Scoring with channel widths**: Score bonded channels by their combined interference. The widths are reported in `-j` already.
 - **On-device display**: Show channel use live with QNX Screen or ncurses. For a UI elsewhere, read the `-j` events.
 - **System log**: Send the log to QNX slogger2 instead of stderr, so it persists.
 - **Network or IPC interface**: Serve results from a QNX resource manager or a small HTTP server.

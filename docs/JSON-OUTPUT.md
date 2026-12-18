@@ -48,7 +48,7 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json).
 | --- | --- |
 | `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns` |
 | `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of the analyzer's 4096-byte buffer, so the AP list is probably cut short) |
-| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on its radio, such as a guest network), `same_router` (bool: `same_radio`, or the router's radio on the other band) |
+| `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on its radio, such as a guest network), `same_router` (bool: `same_radio`, or the router's radio on the other band), `width`∅ (MHz: 20, 40, 80 or 160), `center`∅ (MHz), `stations`∅ (associated stations), `utilization`∅ (percent: how busy the AP hears its main channel, not a measure of its own traffic) |
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading |
 | `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (the number of `ap` lines with `same_router: true`) |
@@ -60,6 +60,14 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json).
 Numbers without a type above are integers. `channel` lists only the channels the regulatory
 domain allows. `aps` and `score` leave out every `same_router` AP, so the scores rate each channel
 for the connected router's radio in that band, given its neighbours.
+
+`width` and `center` are null together, when the AP's elements give none. `stations` and
+`utilization` come from the AP's BSS Load element, which many APs don't send, and are null together
+(0 is a real reading). All four are also null for an AP the analyzer didn't ask or got no answer
+from that cycle (requests stop at the first failure, after a failed link query, or after 1 s), so
+null means unknown, not that the AP advertises none. The analyzer asks only with `-j` or `-J` (at
+most one request per AP), and with `-J` stops when its output fails. The scores use none of them
+yet. Streams from releases before 2.1.0 are schema 1 too and don't have the four keys at all.
 
 `same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
 block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block

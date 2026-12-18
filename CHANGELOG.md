@@ -10,6 +10,16 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ### Added
 - `docs/jsonl.schema.json` describes the `-j` events as JSON Schema.
+- `measure-timing.sh` has a `json` profile: `json-idle` and `json-load`, both with `-j`.
+- `ap` events end with `width`, `center`, `stations` and `utilization`, read from each AP's
+  elements (`docs/JSON-OUTPUT.md`). Captures from older releases lack them.
+- `smoke-check.py --min-widths K --width-fails-max M` (both need `--jsonl`) fails a run with fewer than
+  K `ap` events with a width over the run, or more than M width request stops for a reason other than
+  the time budget. `ci-local.sh` passes the limits in `scripts/ci-thresholds.env`.
+
+### Changed
+- The Pi smoke run uses `-j`, and `smoke-check.py --jsonl` fails it on a broken capture. The Pi's
+  run folder is private, and its `*.jsonl` are deleted after a successful fetch.
 
 ## [2.0.0] - 2026-12-13
 

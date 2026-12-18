@@ -229,7 +229,7 @@ static void test_own_is_case_insensitive(void)
     const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"bssid\":\"02:00:00:00:00:0a\",\"ssid\":\"net-01\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-65,\"own\":true,"
-                      "\"same_radio\":true,\"same_router\":true}") != NULL);
+                      "\"same_radio\":true,\"same_router\":true,") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":1}") != NULL);
 }
 
@@ -245,6 +245,8 @@ static void test_edge_cycle_matches_golden(void)
     memset(&scan, 0, sizeof(scan));
     memset(&result, 0, sizeof(result));
     add_ap(&scan, "02:00:00:00:04:01", 2437, -48);
+    scan.entries[0].ies = (ap_ies_t){ .width_mhz = 40, .center_mhz = 2447, .has_load = 1,
+                                      .utilization_pct = 37, .stations = 2 };
     scan.cycle        = 1099511627776ULL;    /* 2^40 */
     scan.timestamp_ns = 9000000000000000000ULL;
     scan.scan_ms      = 30000;
@@ -270,6 +272,64 @@ static void test_edge_cycle_matches_golden(void)
     check_golden(out, "edge-cycle.jsonl");
 }
 
+static void test_ap_ies_null_when_unknown(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:70", 2412, -50);
+    add_ap(&scan, "02:00:00:00:00:71", 2437, -60);
+    scan.entries[1].ies.has_load = 1;                /* an empty BSS, not an unknown one */
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, 0, &result);
+    CHECK(strstr(out, "\"same_router\":false,\"width\":null,\"center\":null,"
+                      "\"stations\":null,\"utilization\":null}") != NULL);
+    CHECK(strstr(out, "\"width\":null,\"center\":null,\"stations\":0,\"utilization\":0}")
+          != NULL);
+}
+
+static void test_half_known_width_is_null(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:72", 2412, -50);
+    add_ap(&scan, "02:00:00:00:00:73", 2437, -60);
+    scan.entries[0].ies.width_mhz  = 40;
+    scan.entries[1].ies.center_mhz = 2447;
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, 0, &result);
+    CHECK(strstr(out, "\"width\":40") == NULL);
+    CHECK(strstr(out, "\"center\":2447") == NULL);
+    CHECK(strstr(out, "\"dbm\":-50,\"own\":false,\"same_radio\":false,\"same_router\":false,"
+                      "\"width\":null,\"center\":null,") != NULL);
+    CHECK(strstr(out, "\"dbm\":-60,\"own\":false,\"same_radio\":false,\"same_router\":false,"
+                      "\"width\":null,\"center\":null,") != NULL);
+}
+
+static void test_width_without_load(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:74", 2412, -50);
+    add_ap(&scan, "02:00:00:00:00:75", 2437, -60);
+    scan.entries[0].ies = (ap_ies_t){ .width_mhz = 40, .center_mhz = 2422 };
+    scan.entries[1].ies = (ap_ies_t){ .has_load = 1, .utilization_pct = 9, .stations = 3 };
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, 0, &result);
+    CHECK(strstr(out, "\"width\":40,\"center\":2422,\"stations\":null,\"utilization\":null}")
+          != NULL);
+    CHECK(strstr(out, "\"width\":null,\"center\":null,\"stations\":3,\"utilization\":9}")
+          != NULL);
+}
+
 static void test_guest_is_same_radio_not_own(void)
 {
     static scan_buffer_t     scan;
@@ -287,9 +347,9 @@ static void test_guest_is_same_radio_not_own(void)
     const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"bssid\":\"06:00:00:00:00:06\",\"ssid\":\"net-02\",\"freq\":2462,"
                       "\"ch\":11,\"band\":\"2.4\",\"dbm\":-66,\"own\":false,"
-                      "\"same_radio\":true,\"same_router\":true}") != NULL);
+                      "\"same_radio\":true,\"same_router\":true,") != NULL);
     CHECK(strstr(out, "\"dbm\":-70,\"own\":false,\"same_radio\":false,"
-                      "\"same_router\":false}") != NULL);
+                      "\"same_router\":false,") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":2}") != NULL);
     CHECK(strstr(out, "\"ch\":11,\"freq\":2462,\"band\":\"2.4\",\"aps\":1,") != NULL);
 }
@@ -308,8 +368,8 @@ static void test_router_other_band_is_same_router(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
 
     const char *out = run_cycle(&scan, 0, &result);
-    CHECK(strstr(out, "\"dbm\":-42,\"own\":true,\"same_radio\":true,\"same_router\":true}") != NULL);
-    CHECK(strstr(out, "\"dbm\":-62,\"own\":false,\"same_radio\":false,\"same_router\":true}") != NULL);
+    CHECK(strstr(out, "\"dbm\":-42,\"own\":true,\"same_radio\":true,\"same_router\":true,") != NULL);
+    CHECK(strstr(out, "\"dbm\":-62,\"own\":false,\"same_radio\":false,\"same_router\":true,") != NULL);
     CHECK(strstr(out, "\"excluded_aps\":2}") != NULL);
     CHECK(strstr(out, "\"ch\":153,\"freq\":5765,\"band\":\"5\",\"aps\":0,") != NULL);
 }
@@ -390,6 +450,9 @@ int main(void)
     RUN(test_cycle_escaped_matches_golden);
     RUN(test_own_is_case_insensitive);
     RUN(test_edge_cycle_matches_golden);
+    RUN(test_ap_ies_null_when_unknown);
+    RUN(test_half_known_width_is_null);
+    RUN(test_width_without_load);
     RUN(test_guest_is_same_radio_not_own);
     RUN(test_router_other_band_is_same_router);
     RUN(test_cycle_starts_with_its_overrun);

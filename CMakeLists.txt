@@ -36,6 +36,7 @@ add_compile_options(
 add_library(wsa_core STATIC
     src/wifi_scanner.c
     src/scan_parse.c
+    src/ap_ies.c
     src/schedule.c
     src/channel_analyzer.c
     src/events.c

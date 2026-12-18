@@ -52,6 +52,11 @@ static void test_parse_basic(void)
     CHECK_STR(results[3].ssid, "");               /* hidden network */
     CHECK_EQ_INT(results[7].channel, 149);
     CHECK_EQ_INT(results[7].band, BAND_5_GHZ);
+    for (size_t i = 0; i < n; i++) {
+        const ap_ies_t *ies = &results[i].ies;
+        CHECK_EQ_INT(ies->width_mhz + ies->center_mhz + ies->has_load
+                     + ies->utilization_pct + ies->stations, 0);
+    }
 }
 
 static void test_parse_empty(void)

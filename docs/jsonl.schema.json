@@ -62,7 +62,11 @@
         "dbm": {"type": "integer"},
         "own": {"type": "boolean"},
         "same_radio": {"type": "boolean"},
-        "same_router": {"type": "boolean"}
+        "same_router": {"type": "boolean"},
+        "width": {"type": ["integer", "null"]},
+        "center": {"type": ["integer", "null"]},
+        "stations": {"type": ["integer", "null"]},
+        "utilization": {"type": ["integer", "null"]}
       },
       "required": [
         "schema", "type", "cycle", "bssid", "ssid", "freq", "ch", "band", "dbm", "own",

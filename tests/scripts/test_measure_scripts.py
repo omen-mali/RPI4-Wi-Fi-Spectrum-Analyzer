@@ -135,12 +135,12 @@ class MeasureRemoteTest(ScriptTest):
                 calls[-1].append(line)
         return calls
 
-    def app_launches(self, profile="smoke", ncpu="0", **env):
+    def app_launches(self, profile="smoke", ncpu="0", seconds="10", **env):
         """Run measure-remote.sh, and return the argument lists the app was given,
         one per phase. Every launch must be "sudo -n <app> ...", and no sudo
         call may run a shell."""
         rc, out = self.run_script(["sh", "-c", 'umask 022; exec sh "$@"', "_",
-                                   os.path.join(SCRIPTS, "measure-remote.sh"), "10", ncpu, profile],
+                                   os.path.join(SCRIPTS, "measure-remote.sh"), seconds, ncpu, profile],
                                   WSA_RUN_ID="test", **env)
         self.assertEqual(rc, 0, out)
         launches = []
@@ -187,11 +187,29 @@ class MeasureRemoteTest(ScriptTest):
         # one starts, and exits at once.
         self.stub("sh", """#!/bin/sh
 case "$2" in
-  *"while :"*) { echo start; ls "$HOME/measure/test"; } >>"$STUB_LOG/load.txt"; exit 0 ;;
+  *"while :"*)
+    { echo start; ls "$HOME/measure/test"; } >>"$STUB_LOG/load.txt"
+    : >"$STUB_LOG/load.done"
+    exit 0 ;;
 esac
 exec /bin/sh "$@"
 """)
-        self.app_launches("json", ncpu="1")
+        # The worker runs in the background, and the script gives it "sleep 2" to start. That
+        # sleep waits here for the worker's record, or the phase's log could be created first.
+        # 11 s phases keep the script's other sleeps (8 and 3) apart from it.
+        self.stub("sleep", """#!/bin/sh
+[ "$1" = 60 ] && exit 1
+[ "$1" = 2 ] || exit 0
+n=0
+until [ -e "$STUB_LOG/load.done" ]; do
+  [ $n -lt 200 ] || exit 0
+  /bin/sleep 0.05
+  n=$((n + 1))
+done
+echo synced >>"$STUB_LOG/sleep.txt"
+""")
+        self.app_launches("json", ncpu="1", seconds="11")
+        self.assertEqual(self.read_lines("sleep.txt"), ["synced"])
         started = self.read_lines("load.txt")
         self.assertEqual(started.count("start"), 1, started)
         self.assertIn("json-idle.log", started)

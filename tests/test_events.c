@@ -440,6 +440,25 @@ static void test_disabled_is_silent(void)
     fclose(sink);
 }
 
+static void test_ap_unknown_frequency_label(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:00:10", 2413, -60);
+    add_ap(&scan, "02:00:00:00:01:10", 4940, -60);
+    add_ap(&scan, "02:00:00:00:02:10", 5190, -60);
+    add_ap(&scan, "02:00:00:00:03:10", 5955, -60);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    const char *out = run_cycle(&scan, 0, &result);
+    CHECK(strstr(out, "\"freq\":2413,\"ch\":0,\"band\":\"2.4\"") != NULL);
+    CHECK(strstr(out, "\"freq\":4940,\"ch\":0,\"band\":\"2.4\"") != NULL);
+    CHECK(strstr(out, "\"freq\":5190,\"ch\":0,\"band\":\"5\"") != NULL);
+    CHECK(strstr(out, "\"freq\":5955,\"ch\":0,\"band\":\"5\"") != NULL);
+}
+
 int main(void)
 {
     RUN(test_json_escape_specials);
@@ -455,6 +474,7 @@ int main(void)
     RUN(test_width_without_load);
     RUN(test_guest_is_same_radio_not_own);
     RUN(test_router_other_band_is_same_router);
+    RUN(test_ap_unknown_frequency_label);
     RUN(test_cycle_starts_with_its_overrun);
     RUN(test_scan_failed_line);
     RUN(test_disabled_is_silent);

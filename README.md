@@ -359,6 +359,7 @@ committing it.
 │   ├── ap_ies.h                      AP width and load from BSS elements
 │   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
+│   ├── channel_table.h               Channel-centre tables, frequency lookup
 │   ├── scan_parse.h                  wpa_supplicant reply parsing, router matching
 │   ├── schedule.h                    Fixed-rate schedule maths
 │   ├── thread_manager.h              Thread lifecycle API
@@ -371,6 +372,7 @@ committing it.
 │   ├── ap_ies.c                      BSS reply elements to width, center, load
 │   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
+│   ├── channel_table.c               Channel-centre tables, frequency lookup
 │   ├── scan_parse.c                  Scan rows, STATUS and SIGNAL_POLL -> structs
 │   ├── schedule.c                    Next wake time and skipped slots
 │   ├── thread_manager.c              POSIX RT thread management

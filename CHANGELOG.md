@@ -8,6 +8,10 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Fixed
+- An AP on a frequency that isn't a channel centre (say 2413 MHz) no longer lowers the scores of
+  nearby 2.4 GHz channels, and its `ap` line has `ch` 0.
+
 ## [2.1.0] - 2026-12-18
 
 ### Added

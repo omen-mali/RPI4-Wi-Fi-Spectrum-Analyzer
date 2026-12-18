@@ -10,6 +10,7 @@
  */
 
 #include "scan_parse.h"
+#include "channel_table.h"
 #include "logger.h"
 
 #include <stdio.h>
@@ -18,24 +19,19 @@
 
 uint8_t scan_freq_to_channel(uint16_t freq_mhz)
 {
-    if (freq_mhz == 2484) {
-        return 14;
-    } else if (freq_mhz >= 2412 && freq_mhz <= 2472) {
-        return (uint8_t)((freq_mhz - 2407) / 5);
-    } else if (freq_mhz >= 5180 && freq_mhz <= 5825) {
-        return (uint8_t)((freq_mhz - 5000) / 5);
-    }
-
-    LOG_WRN("Unknown frequency: %u MHz", freq_mhz);
-    return 0;
+    const channel_info_t *c = channel_table_find(freq_mhz);
+    return c ? c->channel_number : 0;
 }
 
 wifi_band_t scan_freq_to_band(uint16_t freq_mhz)
 {
-    if (freq_mhz >= 5000) {
-        return BAND_5_GHZ;
-    }
-    return BAND_2_4_GHZ;
+    const channel_info_t *c = channel_table_find(freq_mhz);
+    return c ? c->band : BAND_UNKNOWN;
+}
+
+int scan_freq_is_5ghz_side(uint16_t freq_mhz)
+{
+    return freq_mhz >= 5000;
 }
 
 /**
@@ -154,6 +150,9 @@ size_t scan_parse_results(char *response,
         r->signal_dbm = (int8_t)level_val;
         r->channel    = scan_freq_to_channel(r->freq_mhz);
         r->band       = scan_freq_to_band(r->freq_mhz);
+        if (r->band == BAND_UNKNOWN) {
+            LOG_WRN("Unknown frequency: %u MHz", r->freq_mhz);
+        }
 
         count++;
     }
@@ -283,7 +282,7 @@ unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link)
     if (e->freq_mhz == link->freq_mhz) {
         return SCAN_SAME_RADIO | SCAN_SAME_ROUTER;
     }
-    return scan_freq_to_band(e->freq_mhz) != scan_freq_to_band(link->freq_mhz)
+    return scan_freq_is_5ghz_side(e->freq_mhz) != scan_freq_is_5ghz_side(link->freq_mhz)
                ? SCAN_SAME_ROUTER : 0;
 }
 

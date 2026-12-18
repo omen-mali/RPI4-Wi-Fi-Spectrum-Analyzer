@@ -33,7 +33,8 @@ typedef enum {
     BAND_2_4_GHZ = 0,  /**< 2.4 GHz ISM band (802.11b/g/n) (1-13) */
     BAND_5_GHZ   = 1,  /**< 5 GHz UNII band (802.11a/n/ac) (36-165) */
     BAND_DFS_GHZ = 2,  /**< 5 GHz DFS band (802.11a/n/ac) (52-144) */
-    BAND_COUNT   = 3
+    BAND_COUNT   = 3,
+    BAND_UNKNOWN = 4   /**< a frequency that isn't a channel centre in channel_table.h */
 } wifi_band_t;
 
 #define MAX_CHANNELS_2_4GHZ    14

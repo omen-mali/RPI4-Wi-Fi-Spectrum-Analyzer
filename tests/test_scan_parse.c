@@ -100,7 +100,7 @@ static void test_freq_lookup(void)
         CHECK_EQ_INT(scan_freq_to_band((uint16_t)(2407 + 5 * ch)), BAND_2_4_GHZ);
     }
     static const int first_5[] = { 36, 100, 149 };
-    static const int last_5[]  = { 64, 144, 165 };
+    static const int last_5[]  = { 64, 144, 177 };
     for (size_t r = 0; r < 3; r++) {
         for (int ch = first_5[r]; ch <= last_5[r]; ch += 4) {
             CHECK_EQ_INT(scan_freq_to_channel((uint16_t)(5000 + 5 * ch)), ch);
@@ -108,9 +108,9 @@ static void test_freq_lookup(void)
         }
     }
     CHECK_EQ_INT(channel_table_24_count, 14);
-    CHECK_EQ_INT(channel_table_5_count, 25);
+    CHECK_EQ_INT(channel_table_5_count, 28);
     /* Not channel centres: off-grid, 4.9 GHz, a 40 MHz centre, above the table, 6 GHz. */
-    static const uint16_t unknown[] = { 2413, 2407, 2477, 4940, 5190, 5845, 5955 };
+    static const uint16_t unknown[] = { 2413, 2407, 2477, 4940, 5190, 5905, 5955 };
     for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
         CHECK_EQ_INT(scan_freq_to_channel(unknown[i]), 0);
         CHECK_EQ_INT(scan_freq_to_band(unknown[i]), BAND_UNKNOWN);
@@ -442,8 +442,8 @@ static unsigned flags_for(uint16_t link_freq, uint16_t entry_freq)
 static void test_router_flags_use_the_physical_band(void)
 {
     /* Same block throughout. Only the side of 5000 MHz decides the other radio. */
-    CHECK_EQ_INT(flags_for(5845, 5180), 0);
-    CHECK_EQ_INT(flags_for(5845, 2412), SCAN_SAME_ROUTER);
+    CHECK_EQ_INT(flags_for(5905, 5180), 0);
+    CHECK_EQ_INT(flags_for(5905, 2412), SCAN_SAME_ROUTER);
     CHECK_EQ_INT(flags_for(2412, 4940), 0);
     CHECK_EQ_INT(flags_for(5180, 4940), SCAN_SAME_ROUTER);
     CHECK_EQ_INT(flags_for(5180, 5955), 0);

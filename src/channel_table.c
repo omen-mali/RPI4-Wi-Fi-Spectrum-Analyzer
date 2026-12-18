@@ -45,6 +45,9 @@ const channel_info_t channel_table_5[] = {
     { 157, 5785, BAND_5_GHZ },
     { 161, 5805, BAND_5_GHZ },
     { 165, 5825, BAND_5_GHZ },
+    { 169, 5845, BAND_5_GHZ },  /* UNII-4: in no regdomain range, so never a candidate */
+    { 173, 5865, BAND_5_GHZ },
+    { 177, 5885, BAND_5_GHZ },
 };
 
 const size_t channel_table_5_count = sizeof(channel_table_5) / sizeof(channel_table_5[0]);

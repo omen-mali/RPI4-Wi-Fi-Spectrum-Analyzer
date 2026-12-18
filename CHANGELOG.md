@@ -8,6 +8,10 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+### Added
+- An AP on 5845, 5865 or 5885 MHz has `ch` 169, 173 or 177, where it had 0. No country allows
+  these channels, so they are never recommended.
+
 ## [2.1.1] - 2026-12-18
 
 ### Fixed

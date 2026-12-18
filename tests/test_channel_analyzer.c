@@ -208,6 +208,27 @@ static void check_same_result(const analysis_result_t *got, const analysis_resul
     CHECK_EQ_INT(got->best_channel_5ghz, want->best_channel_5ghz);
 }
 
+static void test_analyze_unii4_ap_is_no_candidate(void)
+{
+    static const char *const countries[] = { "CA", "US" };
+
+    for (size_t c = 0; c < 2; c++) {
+        scan_buffer_t empty, s;
+        analysis_result_t want, got;
+        memset(&empty, 0, sizeof(empty));
+        memset(&s, 0, sizeof(s));
+        add_ap(&s, scan_freq_to_channel(5845), 5845, -50, scan_freq_to_band(5845));
+        CHECK_EQ_INT(s.entries[0].channel, 169);
+
+        channel_analyzer_analyze(regdomain_lookup(countries[c], NULL), &empty, &want);
+        channel_analyzer_analyze(regdomain_lookup(countries[c], NULL), &s, &got);
+
+        CHECK_EQ_INT(find_channel(&got, 169), -1);
+        CHECK_EQ_INT(total_aps(&got), 0);
+        check_same_result(&got, &want);
+    }
+}
+
 static void test_connected_ap_excluded(void)
 {
     scan_buffer_t with, without;
@@ -233,9 +254,9 @@ static void test_analyze_off_table_link_keeps_neighbours(void)
     analysis_result_t r;
 
     memset(&s, 0, sizeof(s));
-    /* The entry's BSSID is ...:00:10. The link (channel 169, not in the tables) is in its block. */
+    /* The entry's BSSID is ...:00:10. The link (channel 181, not in the tables) is in its block. */
     add_ap(&s, scan_freq_to_channel(5180), 5180, -50, scan_freq_to_band(5180));
-    connect_to(&s, "02:00:00:00:00:1f", 5845);
+    connect_to(&s, "02:00:00:00:00:1f", 5905);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(aps_on(&r, 36), 1);
 }
@@ -620,6 +641,7 @@ int main(void)
     RUN(test_regdomain_filters_channels);
     RUN(test_analyze_ignores_unknown_channels);
     RUN(test_analyze_off_grid_changes_nothing);
+    RUN(test_analyze_unii4_ap_is_no_candidate);
     RUN(test_analyze_channel_14_still_overlaps);
     RUN(test_golden_basic_scan);
     RUN(test_connected_ap_excluded);

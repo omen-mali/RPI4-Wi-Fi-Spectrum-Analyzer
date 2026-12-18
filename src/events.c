@@ -85,8 +85,12 @@ static const char *json_bool(int b)
     return b ? "true" : "false";
 }
 
-static const char *band_name(wifi_band_t band)
+/* An unknown band is labelled by side of 5000 MHz: the schema has only the two values. */
+static const char *band_name(wifi_band_t band, uint16_t freq_mhz)
 {
+    if (band == BAND_UNKNOWN) {
+        return scan_freq_is_5ghz_side(freq_mhz) ? "5" : "2.4";
+    }
     return band == BAND_2_4_GHZ ? "2.4" : "5";
 }
 
@@ -152,7 +156,7 @@ static size_t emit_aps(const scan_buffer_t *scan, unsigned long long cycle)
              "\"same_router\":%s,\"width\":%s,\"center\":%s,\"stations\":%s,"
              "\"utilization\":%s}",
              cycle, json_str(bs, e->bssid), json_str(ss, e->ssid),
-             (unsigned)e->freq_mhz, (unsigned)e->channel, band_name(e->band),
+             (unsigned)e->freq_mhz, (unsigned)e->channel, band_name(e->band, e->freq_mhz),
              (int)e->signal_dbm, json_bool(own), json_bool(same_radio),
              json_bool(same_router),
              json_int(width, sizeof(width), has_width, (long)e->ies.width_mhz),
@@ -188,7 +192,7 @@ static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
         emit("channel", ",\"cycle\":%llu,\"ch\":%u,\"freq\":%u,\"band\":\"%s\","
              "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%.1f}",
              cycle, (unsigned)m->channel_number, (unsigned)m->freq_mhz,
-             band_name(m->band), (unsigned)m->ap_count,
+             band_name(m->band, m->freq_mhz), (unsigned)m->ap_count,
              json_int(avg, sizeof(avg), m->ap_count > 0, m->avg_signal_dbm),
              json_int(max, sizeof(max), m->ap_count > 0, m->max_signal_dbm),
              (double)m->score);

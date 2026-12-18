@@ -55,7 +55,7 @@ static int in_list(const unsigned *list, size_t n, unsigned ch)
     return 0;
 }
 
-/** Channel number of a 2.4 or 5 GHz frequency (not scan_freq_to_channel(): it logs). */
+/** Channel number of any 2.4 or 5 GHz frequency. scan_freq_to_channel() gives 0 off its tables. */
 static int channel_of(int freq)
 {
     if (freq == 2484) {

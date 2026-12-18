@@ -6,6 +6,7 @@
 #include "channel_analyzer.h"
 #include "log_capture.h"
 #include "regdomain.h"
+#include "scan_parse.h"
 #include "test.h"
 
 #include <pthread.h>
@@ -110,17 +111,13 @@ static void test_regdomain_filters_channels(void)
 
 static void test_analyze_ignores_unknown_channels(void)
 {
-    /* The parser gives channel 0 for frequencies outside its tables: 4940
-       (4.9 GHz) gets BAND_2_4_GHZ (freq < 5000) and 5955 (6 GHz) gets
-       BAND_5_GHZ. Neither may count as an AP on a channel, and neither may
-       change any channel's score. */
     scan_buffer_t base, s;
     analysis_result_t want, got;
     memset(&base, 0, sizeof(base));
     add_ap(&base, 6, 2437, -50, BAND_2_4_GHZ);
     s = base;
-    add_ap(&s, 0, 4940, -40, BAND_2_4_GHZ);
-    add_ap(&s, 0, 5955, -40, BAND_5_GHZ);
+    add_ap(&s, 0, 4940, -40, BAND_UNKNOWN);
+    add_ap(&s, 0, 5955, -40, BAND_UNKNOWN);
 
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &base, &want);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &got);
@@ -134,6 +131,54 @@ static void test_analyze_ignores_unknown_channels(void)
         CHECK_NEAR(got.channels[i].score, want.channels[i].score, 1e-6);
     }
     CHECK_EQ_INT(got.best_channel_2_4ghz, want.best_channel_2_4ghz);
+}
+
+static void test_analyze_off_grid_changes_nothing(void)
+{
+    scan_buffer_t base, s;
+    analysis_result_t want, got;
+    memset(&base, 0, sizeof(base));
+    add_ap(&base, 1,  2412, -50, BAND_2_4_GHZ);
+    add_ap(&base, 6,  2437, -50, BAND_2_4_GHZ);
+    add_ap(&base, 11, 2462, -50, BAND_2_4_GHZ);
+    s = base;
+    /* Hand-set values would hide a wrong parser lookup. */
+    add_ap(&s, scan_freq_to_channel(2413), 2413, -40, scan_freq_to_band(2413));
+    add_ap(&s, scan_freq_to_channel(5190), 5190, -40, scan_freq_to_band(5190));
+
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &base, &want);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &got);
+
+    CHECK_EQ_INT(got.channel_count, want.channel_count);
+    for (size_t i = 0; i < got.channel_count && i < want.channel_count; i++) {
+        CHECK(got.channels[i].score == want.channels[i].score);
+        CHECK_EQ_INT(got.channels[i].ap_count, want.channels[i].ap_count);
+    }
+    CHECK_EQ_INT(got.best_channel_2_4ghz, want.best_channel_2_4ghz);
+    CHECK_EQ_INT(got.best_channel_5ghz, want.best_channel_5ghz);
+    CHECK(got.best_score_2_4ghz == want.best_score_2_4ghz);
+    CHECK(got.best_score_5ghz == want.best_score_5ghz);
+}
+
+static void test_analyze_channel_14_still_overlaps(void)
+{
+    scan_buffer_t empty, s;
+    analysis_result_t want, got;
+    memset(&empty, 0, sizeof(empty));
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 14, 2484, -50, BAND_2_4_GHZ);
+
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &empty, &want);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &got);
+
+    /* Channel 11 is 3 apart: W_OVERLAP_PENALTY (10) times 2/5. Channel 9 is 5 apart. */
+    int w11 = find_channel(&want, 11), g11 = find_channel(&got, 11);
+    int w9  = find_channel(&want, 9),  g9  = find_channel(&got, 9);
+    CHECK(w11 >= 0 && g11 >= 0 && w9 >= 0 && g9 >= 0);
+    if (w11 >= 0 && g11 >= 0 && w9 >= 0 && g9 >= 0) {
+        CHECK_NEAR(want.channels[w11].score - got.channels[g11].score, 4.0, 1e-4);
+        CHECK(got.channels[g9].score == want.channels[w9].score);
+    }
 }
 
 /** ap_count of channel @p ch, or -1 (a failed check) if @p r lacks it. */
@@ -180,6 +225,19 @@ static void test_connected_ap_excluded(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &without, &want);
     check_same_result(&got, &want);
     CHECK_EQ_INT(aps_on(&got, 11), 0);
+}
+
+static void test_analyze_off_table_link_keeps_neighbours(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    memset(&s, 0, sizeof(s));
+    /* The entry's BSSID is ...:00:10. The link (channel 169, not in the tables) is in its block. */
+    add_ap(&s, scan_freq_to_channel(5180), 5180, -50, scan_freq_to_band(5180));
+    connect_to(&s, "02:00:00:00:00:1f", 5845);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    CHECK_EQ_INT(aps_on(&r, 36), 1);
 }
 
 static void test_connected_ap_case_insensitive(void)
@@ -561,8 +619,11 @@ int main(void)
     RUN(test_busy_1_and_6_recommends_11);
     RUN(test_regdomain_filters_channels);
     RUN(test_analyze_ignores_unknown_channels);
+    RUN(test_analyze_off_grid_changes_nothing);
+    RUN(test_analyze_channel_14_still_overlaps);
     RUN(test_golden_basic_scan);
     RUN(test_connected_ap_excluded);
+    RUN(test_analyze_off_table_link_keeps_neighbours);
     RUN(test_connected_ap_case_insensitive);
     RUN(test_guest_network_excluded);
     RUN(test_lookalike_on_other_channel_counts);

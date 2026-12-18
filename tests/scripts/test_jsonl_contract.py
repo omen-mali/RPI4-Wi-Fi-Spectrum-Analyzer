@@ -223,6 +223,13 @@ class JsonlContractTest(unittest.TestCase):
             self.assertEqual([t for t in types if t in ("start", "shutdown")],
                              ["start", "shutdown"], name)
 
+    def test_pi_widths_has_wide(self):
+        aps = [e for e in EVENTS["pi-widths.jsonl"] if e["type"] == "ap"]
+        self.assertTrue(aps)
+        for e in aps:
+            self.assertLessEqual(set(ADDED_IN["ap"]), set(e), e)
+        self.assertTrue(any((e["width"] or 0) > 20 for e in aps))
+
     def test_anonymized(self):
         for name, events in EVENTS.items():
             for n, e in enumerate(events, 1):

@@ -781,15 +781,15 @@ static void test_signal_poll_failure_skips_widths(void)
 
 static void test_bss_full_buffer_reply_is_unknown(void)
 {
-    static char hex[4608];
-    size_t      n = 0;
+    static char  hex[4608];
+    const size_t n = 1017 * 4;
 
     /* The reply is cut at 4095 bytes, on an element boundary and before the
        VHT element: its prefix alone would parse as 20 MHz. */
     script_ok();
     script_bss_empty();
-    for (int i = 0; i < 1017; i++) {
-        n += (size_t)snprintf(hex + n, sizeof(hex) - n, "dd00");
+    for (size_t i = 0; i < n; i += 4) {
+        memcpy(hex + i, "dd00", 4);
     }
     snprintf(hex + n, sizeof(hex) - n, "%s", VHT("01", "2a", "00") "dd00dd00");
     script_bss_ie(6, hex);

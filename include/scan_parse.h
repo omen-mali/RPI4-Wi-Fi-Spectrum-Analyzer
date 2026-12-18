@@ -28,11 +28,14 @@
 size_t scan_parse_results(char *response, scan_result_t *results,
                           size_t max_results);
 
-/** @return The channel for a center frequency in MHz, or 0 if unknown. */
+/** @return The channel whose center is @p freq_mhz, or 0 if it isn't a channel center. */
 uint8_t scan_freq_to_channel(uint16_t freq_mhz);
 
-/** @return BAND_5_GHZ for 5000 MHz and above, otherwise BAND_2_4_GHZ. */
+/** @return The band of the channel centered on @p freq_mhz, or BAND_UNKNOWN. */
 wifi_band_t scan_freq_to_band(uint16_t freq_mhz);
+
+/** @return Whether @p freq_mhz is 5000 or above, for any frequency, in or off the tables. */
+int scan_freq_is_5ghz_side(uint16_t freq_mhz);
 
 /**
  * @brief Parse a STATUS reply (key=value lines) in place into @p out.

@@ -3,6 +3,8 @@
  * @brief Reply parsing, frequency mapping and router matching (scan_parse.c).
  */
 
+#include "channel_table.h"
+#include "log_capture.h"
 #include "scan_parse.h"
 #include "test.h"
 
@@ -81,11 +83,77 @@ static void test_parse_unknown_freq(void)
     CHECK_EQ_INT(results[0].channel, 14);
     CHECK_EQ_INT(results[0].band, BAND_2_4_GHZ);
     CHECK_EQ_INT(results[1].channel, 0);          /* 4940 */
-    CHECK_EQ_INT(results[1].band, BAND_2_4_GHZ);  /* current rule: < 5000 */
+    CHECK_EQ_INT(results[1].band, BAND_UNKNOWN);
     CHECK_EQ_INT(results[2].channel, 0);          /* 5955 */
-    CHECK_EQ_INT(results[2].band, BAND_5_GHZ);
+    CHECK_EQ_INT(results[2].band, BAND_UNKNOWN);
     CHECK_EQ_INT(scan_freq_to_channel(5825), 165);
     CHECK_EQ_INT(scan_freq_to_channel(2472), 13);
+}
+
+static void test_freq_lookup(void)
+{
+    CHECK_EQ_INT(scan_freq_to_channel(2484), 14);
+    CHECK_EQ_INT(scan_freq_to_band(2484), BAND_2_4_GHZ);
+    /* Every row, written out here so the table isn't compared with itself. */
+    for (int ch = 1; ch <= 13; ch++) {
+        CHECK_EQ_INT(scan_freq_to_channel((uint16_t)(2407 + 5 * ch)), ch);
+        CHECK_EQ_INT(scan_freq_to_band((uint16_t)(2407 + 5 * ch)), BAND_2_4_GHZ);
+    }
+    static const int first_5[] = { 36, 100, 149 };
+    static const int last_5[]  = { 64, 144, 165 };
+    for (size_t r = 0; r < 3; r++) {
+        for (int ch = first_5[r]; ch <= last_5[r]; ch += 4) {
+            CHECK_EQ_INT(scan_freq_to_channel((uint16_t)(5000 + 5 * ch)), ch);
+            CHECK_EQ_INT(scan_freq_to_band((uint16_t)(5000 + 5 * ch)), BAND_5_GHZ);
+        }
+    }
+    CHECK_EQ_INT(channel_table_24_count, 14);
+    CHECK_EQ_INT(channel_table_5_count, 25);
+    /* Not channel centres: off-grid, 4.9 GHz, a 40 MHz centre, above the table, 6 GHz. */
+    static const uint16_t unknown[] = { 2413, 2407, 2477, 4940, 5190, 5845, 5955 };
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        CHECK_EQ_INT(scan_freq_to_channel(unknown[i]), 0);
+        CHECK_EQ_INT(scan_freq_to_band(unknown[i]), BAND_UNKNOWN);
+    }
+}
+
+/** Lines of @p log that contain @p needle (and @p level, if not NULL). */
+static size_t count_lines(const char *log, const char *needle, const char *level)
+{
+    size_t n = 0;
+
+    while (*log) {
+        const char *end = strchr(log, '\n');
+        size_t      len = end ? (size_t)(end - log) : strlen(log);
+        char        line[256];
+
+        snprintf(line, sizeof(line), "%.*s", (int)len, log);
+        n += strstr(line, needle) != NULL && (!level || strstr(line, level) != NULL);
+        log += len + (end ? 1 : 0);
+    }
+    return n;
+}
+
+static void test_parse_warns_once_per_unknown_row(void)
+{
+    char reply[] =
+        "bssid / frequency / signal level / flags / ssid\n"
+        "02:00:00:00:04:01\t2412\t-50\t[ESS]\ta\n"
+        "02:00:00:00:04:02\t2413\t-50\t[ESS]\tb\n"
+        "02:00:00:00:04:06\t2413\t-50\t[ESS]\tf\n"
+        "02:00:00:00:04:03\t5190\t-50\t[ESS]\tc\n"
+        "02:00:00:00:04:04\t5955\t-50\t[ESS]\td\n"
+        "02:00:00:00:04:05\t5180\t-50\t[ESS]\te\n";
+
+    log_capture_begin();
+    CHECK_EQ_INT(scan_parse_results(reply, results, MAX_SCAN_RESULTS), 6);
+    const char *log = log_capture_end();
+
+    CHECK_EQ_INT(count_lines(log, "Unknown frequency: 2413 MHz", NULL), 2);
+    CHECK_EQ_INT(count_lines(log, "Unknown frequency: 5190 MHz", NULL), 1);
+    CHECK_EQ_INT(count_lines(log, "Unknown frequency: 5955 MHz", NULL), 1);
+    CHECK_EQ_INT(count_lines(log, "Unknown frequency", NULL), 4);
+    CHECK_EQ_INT(count_lines(log, "Unknown frequency", "WARN"), 4);
 }
 
 static void test_parse_truncated_4096(void)
@@ -361,6 +429,28 @@ static void test_same_radio(void)
     CHECK_EQ_INT(has_flag(&e, &link, SCAN_SAME_RADIO), 0);
 }
 
+static unsigned flags_for(uint16_t link_freq, uint16_t entry_freq)
+{
+    link_info_t   link = { .connected = 1, .freq_mhz = link_freq };
+    scan_result_t e    = { .freq_mhz = entry_freq };
+
+    snprintf(link.bssid, sizeof(link.bssid), "02:00:00:00:01:10");
+    snprintf(e.bssid, sizeof(e.bssid), "02:00:00:00:01:11");
+    return scan_router_flags(&e, &link);
+}
+
+static void test_router_flags_use_the_physical_band(void)
+{
+    /* Same block throughout. Only the side of 5000 MHz decides the other radio. */
+    CHECK_EQ_INT(flags_for(5845, 5180), 0);
+    CHECK_EQ_INT(flags_for(5845, 2412), SCAN_SAME_ROUTER);
+    CHECK_EQ_INT(flags_for(2412, 4940), 0);
+    CHECK_EQ_INT(flags_for(5180, 4940), SCAN_SAME_ROUTER);
+    CHECK_EQ_INT(flags_for(5180, 5955), 0);
+    CHECK_EQ_INT(flags_for(2412, 5955), SCAN_SAME_ROUTER);
+    CHECK_EQ_INT(flags_for(2412, 2413), 0);
+}
+
 static void test_same_router(void)
 {
     static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
@@ -428,6 +518,8 @@ int main(void)
     RUN(test_parse_empty);
     RUN(test_parse_malformed);
     RUN(test_parse_unknown_freq);
+    RUN(test_freq_lookup);
+    RUN(test_parse_warns_once_per_unknown_row);
     RUN(test_parse_truncated_4096);
     RUN(test_parse_escaped_and_long_ssid);
     RUN(test_parse_max_results);
@@ -445,5 +537,6 @@ int main(void)
     RUN(test_same_radio);
     RUN(test_connected_bssid);
     RUN(test_same_router);
+    RUN(test_router_flags_use_the_physical_band);
     return test_finish();
 }

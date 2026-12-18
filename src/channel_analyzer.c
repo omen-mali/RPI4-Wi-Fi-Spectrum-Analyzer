@@ -7,6 +7,7 @@
  */
 
 #include "channel_analyzer.h"
+#include "channel_table.h"
 #include "events.h"
 #include "logger.h"
 #include "scan_parse.h"
@@ -22,58 +23,6 @@
 #define W_OVERLAP_PENALTY  10.0f    /* 2.4 GHz: per AP on an overlapping channel */
 #define W_NON_OVERLAP_BONUS 15.0f   /* 2.4 GHz: channels 1, 6 and 11 */
 #define W_NON_DFS_BONUS 5.0f        /* 5 GHz: radar can't force the AP off it */
-
-/* =========================================================================
- * Known Channel Tables
- * ========================================================================= */
-
-static const channel_info_t channels_2_4ghz[] = {
-    {  1, 2412, BAND_2_4_GHZ },
-    {  2, 2417, BAND_2_4_GHZ },
-    {  3, 2422, BAND_2_4_GHZ },
-    {  4, 2427, BAND_2_4_GHZ },
-    {  5, 2432, BAND_2_4_GHZ },
-    {  6, 2437, BAND_2_4_GHZ },
-    {  7, 2442, BAND_2_4_GHZ },
-    {  8, 2447, BAND_2_4_GHZ },
-    {  9, 2452, BAND_2_4_GHZ },
-    { 10, 2457, BAND_2_4_GHZ },
-    { 11, 2462, BAND_2_4_GHZ },
-    { 12, 2467, BAND_2_4_GHZ },
-    { 13, 2472, BAND_2_4_GHZ },
-    { 14, 2484, BAND_2_4_GHZ },
-};
-
-static const channel_info_t channels_5ghz[] = {
-    {  36, 5180, BAND_5_GHZ },  /* UNII-1 */
-    {  40, 5200, BAND_5_GHZ },
-    {  44, 5220, BAND_5_GHZ },
-    {  48, 5240, BAND_5_GHZ },
-    {  52, 5260, BAND_5_GHZ },  /* UNII-2 (DFS) */
-    {  56, 5280, BAND_5_GHZ },
-    {  60, 5300, BAND_5_GHZ },
-    {  64, 5320, BAND_5_GHZ },
-    { 100, 5500, BAND_5_GHZ },  /* UNII-2e (DFS) */
-    { 104, 5520, BAND_5_GHZ },
-    { 108, 5540, BAND_5_GHZ },
-    { 112, 5560, BAND_5_GHZ },
-    { 116, 5580, BAND_5_GHZ },
-    { 120, 5600, BAND_5_GHZ },
-    { 124, 5620, BAND_5_GHZ },
-    { 128, 5640, BAND_5_GHZ },
-    { 132, 5660, BAND_5_GHZ },
-    { 136, 5680, BAND_5_GHZ },
-    { 140, 5700, BAND_5_GHZ },
-    { 144, 5720, BAND_5_GHZ },
-    { 149, 5745, BAND_5_GHZ },  /* UNII-3 */
-    { 153, 5765, BAND_5_GHZ },
-    { 157, 5785, BAND_5_GHZ },
-    { 161, 5805, BAND_5_GHZ },
-    { 165, 5825, BAND_5_GHZ },
-};
-
-#define NUM_CHANNELS_2_4GHZ  (sizeof(channels_2_4ghz) / sizeof(channels_2_4ghz[0]))
-#define NUM_CHANNELS_5GHZ    (sizeof(channels_5ghz)   / sizeof(channels_5ghz[0]))
 
 struct channel_analyzer {
     const regdomain_t *regdomain;
@@ -135,17 +84,17 @@ static void compute_channel_metrics(const regdomain_t *regdomain,
 {
     size_t idx = 0;
 
-    for (size_t ch = 0; ch < NUM_CHANNELS_2_4GHZ; ch++) {
+    for (size_t ch = 0; ch < channel_table_24_count; ch++) {
         if (regdomain_channel_allowed(regdomain, BAND_2_4_GHZ,
-                                      channels_2_4ghz[ch].channel_number)) {
-            fill_channel_metric(&metrics[idx++], &channels_2_4ghz[ch], scan_data);
+                                      channel_table_24[ch].channel_number)) {
+            fill_channel_metric(&metrics[idx++], &channel_table_24[ch], scan_data);
         }
     }
 
-    for (size_t ch = 0; ch < NUM_CHANNELS_5GHZ; ch++) {
+    for (size_t ch = 0; ch < channel_table_5_count; ch++) {
         if (regdomain_channel_allowed(regdomain, BAND_5_GHZ,
-                                      channels_5ghz[ch].channel_number)) {
-            fill_channel_metric(&metrics[idx++], &channels_5ghz[ch], scan_data);
+                                      channel_table_5[ch].channel_number)) {
+            fill_channel_metric(&metrics[idx++], &channel_table_5[ch], scan_data);
         }
     }
 
@@ -171,16 +120,10 @@ static int is_non_dfs_5ghz(uint8_t channel)
 static float compute_overlap_penalty(uint8_t target_channel,
                                      const scan_buffer_t *scan_data)
 {
-    (void)target_channel;
-    (void)scan_data;
-
     float penalty = 0.0f;
 
     for (size_t i = 0; i < scan_data->count; i++) {
         if (scan_data->entries[i].band != BAND_2_4_GHZ) continue;
-        /* Channel 0 = a frequency the parser doesn't know (e.g. 4.9 GHz,
-           which it bands as 2.4). It has no position to overlap from. */
-        if (scan_data->entries[i].channel == 0) continue;
 
         int ch_diff = abs((int)target_channel - (int)scan_data->entries[i].channel);
 

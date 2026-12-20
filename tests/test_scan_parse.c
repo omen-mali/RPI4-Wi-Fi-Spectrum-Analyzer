@@ -451,6 +451,15 @@ static void test_router_flags_use_the_physical_band(void)
     CHECK_EQ_INT(flags_for(2412, 2413), 0);
 }
 
+static void test_same_block_public(void)
+{
+    CHECK_EQ_INT(scan_same_block("02:00:00:00:00:23", "06:00:00:00:00:2f"), 1);
+    CHECK_EQ_INT(scan_same_block("02:00:00:00:00:2f", "02:00:00:00:00:30"), 0);
+    CHECK_EQ_INT(scan_same_block("02:00:00:00:00:23", "02:00:00:00:01:23"), 0);
+    CHECK_EQ_INT(scan_same_block("02:00:00:00:00:23", "zz"), 0);
+    CHECK_EQ_INT(scan_same_block("", ""), 0);
+}
+
 static void test_same_router(void)
 {
     static const struct { const char *bssid; uint16_t freq; int want; } cases[] = {
@@ -537,6 +546,7 @@ int main(void)
     RUN(test_same_radio);
     RUN(test_connected_bssid);
     RUN(test_same_router);
+    RUN(test_same_block_public);
     RUN(test_router_flags_use_the_physical_band);
     return test_finish();
 }

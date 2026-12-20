@@ -1,9 +1,12 @@
 /** Tests for score model 2. */
 
+#include "scan_parse.h"
 #include "score_model.h"
 #include "test.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 static void edge(uint16_t w, uint16_t off, int expect)
 {
@@ -232,6 +235,328 @@ static void test_score_curve(void)
     CHECK_NEAR(score_from_loads(300, 0, 0, 15), 0, 0.001);
 }
 
+static scan_buffer_t scan;
+
+static void put(const char *bssid, uint16_t freq, int8_t dbm, uint16_t width, uint16_t center)
+{
+    scan_result_t *e = &scan.entries[scan.count++];
+
+    memset(e, 0, sizeof(*e));
+    snprintf(e->bssid, sizeof(e->bssid), "%s", bssid);
+    e->freq_mhz       = freq;
+    e->signal_dbm     = dbm;
+    e->band           = scan_freq_to_band(freq);
+    e->ies.width_mhz  = width;
+    e->ies.center_mhz = center;
+}
+
+#define GROUP(r) score_group_radios(&scan, (r), sizeof(r) / sizeof((r)[0]))
+
+static void put_distinct(unsigned i, int8_t dbm)
+{
+    char bssid[BSSID_STR_LEN];
+
+    snprintf(bssid, sizeof(bssid), "02:00:00:00:%02x:00", i);
+    put(bssid, 2412, dbm, 0, 0);
+}
+
+static void test_radios_one_block_once(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:23", 2462, -43, 0, 0);
+    put("02:00:00:00:00:27", 2462, -44, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].level_dbm, -43);
+    CHECK_EQ_INT(r[0].freq_mhz, 2462);
+}
+
+static void test_radios_first_octet_ignored(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:3d", 5745, -60, 0, 0);
+    put("06:00:00:00:00:3d", 5745, -62, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+}
+
+static void test_radios_other_frequency_separate(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:23", 2462, -43, 0, 0);
+    put("02:00:00:00:00:23", 5745, -60, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+}
+
+static void test_radios_frequency_separation_values(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:23", 5180, -50, 0, 0);
+    put("02:00:00:00:00:24", 5200, -60, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+    CHECK_EQ_INT(r[0].freq_mhz, 5180);
+    CHECK_EQ_INT(r[0].level_dbm, -50);
+    CHECK_EQ_INT(r[1].freq_mhz, 5200);
+    CHECK_EQ_INT(r[1].level_dbm, -60);
+}
+
+static void test_radios_other_block_separate(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:2f", 2462, -43, 0, 0);
+    put("02:00:00:00:00:30", 2462, -44, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+}
+
+static void test_radios_width_from_strongest_known(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -50, 0, 0);
+    put("02:00:00:00:00:22", 5180, -60, 80, 5210);
+    put("02:00:00:00:00:23", 5180, -55, 40, 5190);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].level_dbm, -50);
+    CHECK_EQ_INT(r[0].width_mhz, 40);
+    CHECK_EQ_INT(r[0].center_mhz, 5190);
+}
+
+static void test_radios_width_survives_weaker_unknown(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -55, 80, 5210);
+    put("02:00:00:00:00:22", 5180, -50, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].level_dbm, -50);
+    CHECK_EQ_INT(r[0].width_mhz, 80);
+    CHECK_EQ_INT(r[0].center_mhz, 5210);
+}
+
+static void test_radios_level_from_later_member(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -60, 0, 0);
+    put("02:00:00:00:00:22", 5180, -43, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].level_dbm, -43);
+}
+
+static void test_radios_interleaved(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -50, 0, 0);
+    put("02:00:00:00:00:51", 5180, -70, 0, 0);
+    put("02:00:00:00:00:22", 5180, -40, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+    CHECK_EQ_INT(r[0].level_dbm, -40);
+    CHECK_EQ_INT(r[1].level_dbm, -70);
+}
+
+/* The link's own BSSID on another 5 GHz frequency is same_router. A sibling there is not. */
+static void router_scan(int excluded_first)
+{
+    memset(&scan, 0, sizeof(scan));
+    scan.link.connected = 1;
+    scan.link.freq_mhz  = 5180;
+    snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:60");
+    if (excluded_first) {
+        put("02:00:00:00:00:60", 5765, -40, 80, 5775);
+    }
+    put("02:00:00:00:00:6c", 5765, -65, 0, 0);
+    if (!excluded_first) {
+        put("02:00:00:00:00:60", 5765, -40, 80, 5775);
+    }
+}
+
+static void test_radios_excluded_entry_never_joins(void)
+{
+    score_radio_t r[4];
+
+    for (int first = 0; first < 2; first++) {
+        router_scan(first);
+        CHECK_EQ_INT(scan_is_same_router(&scan.entries[first ? 0 : 1], &scan.link), 1);
+        CHECK_EQ_INT(scan_is_same_router(&scan.entries[first ? 1 : 0], &scan.link), 0);
+        CHECK_EQ_INT(GROUP(r), 1);
+        CHECK_EQ_INT(r[0].level_dbm, -65);
+        CHECK_EQ_INT(r[0].width_mhz, 0);
+    }
+}
+
+static void test_radios_no_width_is_0(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -50, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].width_mhz, 0);
+    CHECK_EQ_INT(r[0].center_mhz, 0);
+}
+
+static void test_radios_equal_strength_order_free(void)
+{
+    score_radio_t r[4];
+
+    for (int order = 0; order < 2; order++) {
+        memset(&scan, 0, sizeof(scan));
+        if (order) {
+            put("02:00:00:00:00:21", 5180, -60, 20, 5180);
+            put("02:00:00:00:00:22", 5180, -60, 80, 5210);
+        } else {
+            put("02:00:00:00:00:22", 5180, -60, 80, 5210);
+            put("02:00:00:00:00:21", 5180, -60, 20, 5180);
+        }
+        CHECK_EQ_INT(GROUP(r), 1);
+        CHECK_EQ_INT(r[0].width_mhz, 80);
+        CHECK_EQ_INT(r[0].center_mhz, 5210);
+    }
+}
+
+static void test_radios_equal_width_lower_centre(void)
+{
+    score_radio_t r[4];
+
+    for (int order = 0; order < 2; order++) {
+        memset(&scan, 0, sizeof(scan));
+        put("02:00:00:00:00:21", 5180, -60, 40, order ? 5190 : 5170);
+        put("02:00:00:00:00:22", 5180, -60, 40, order ? 5170 : 5190);
+        CHECK_EQ_INT(GROUP(r), 1);
+        CHECK_EQ_INT(r[0].center_mhz, 5170);
+    }
+}
+
+static void test_radios_malformed_bssid_alone(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("zz", 2412, -50, 0, 0);
+    put("", 2412, -51, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+
+    memset(&scan, 0, sizeof(scan));
+    put("zz", 2412, -50, 0, 0);
+    put("zz", 2412, -51, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+}
+
+static void test_radios_skip_same_router_and_unknown_channel(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    scan.link.connected = 1;
+    scan.link.freq_mhz  = 2462;
+    snprintf(scan.link.bssid, sizeof(scan.link.bssid), "02:00:00:00:00:60");
+    put("02:00:00:00:00:60", 2462, -40, 0, 0);
+    put("06:00:00:00:00:61", 2462, -41, 0, 0);
+    put("02:00:00:00:00:70", 2413, -50, 0, 0);
+    put("02:00:00:00:00:80", 2437, -55, 0, 0);
+    CHECK_EQ_INT(scan.entries[2].band, BAND_UNKNOWN);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].freq_mhz, 2437);
+}
+
+static void test_radios_not_connected_keeps_all(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:60", 2462, -40, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 1);
+}
+
+static void test_radios_count_clamped(void)
+{
+    static score_radio_t r[MAX_SCAN_RESULTS];
+
+    memset(&scan, 0, sizeof(scan));
+    for (unsigned i = 0; i < MAX_SCAN_RESULTS; i++) {
+        put_distinct(i, -60);
+    }
+    scan.count = MAX_SCAN_RESULTS + 1;
+    CHECK_EQ_INT(GROUP(r), MAX_SCAN_RESULTS);
+}
+
+static void test_radios_last_slot_of_full_scan(void)
+{
+    static score_radio_t r[MAX_SCAN_RESULTS];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:10", 2412, -70, 0, 0);
+    for (unsigned i = 1; i < MAX_SCAN_RESULTS - 1; i++) {
+        put_distinct(i, -60);
+    }
+    put("02:00:00:00:00:11", 2412, -40, 80, 2422);
+    CHECK_EQ_INT(scan.count, MAX_SCAN_RESULTS);
+    CHECK_EQ_INT(GROUP(r), MAX_SCAN_RESULTS - 1);
+    CHECK_EQ_INT(r[0].level_dbm, -40);
+    CHECK_EQ_INT(r[0].width_mhz, 80);
+    CHECK_EQ_INT(r[0].center_mhz, 2422);
+}
+
+static void test_radios_stronger_width_beats_weaker_wider(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:21", 5180, -50, 20, 5180);
+    put("02:00:00:00:00:22", 5180, -60, 80, 5210);
+    CHECK_EQ_INT(GROUP(r), 1);
+    CHECK_EQ_INT(r[0].width_mhz, 20);
+    CHECK_EQ_INT(r[0].center_mhz, 5180);
+}
+
+static void test_radios_middle_bytes_matter(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:23", 2462, -50, 0, 0);
+    put("02:00:00:00:01:23", 2462, -50, 0, 0);
+    CHECK_EQ_INT(GROUP(r), 2);
+}
+
+static void test_radios_frequency_keeps_width_apart(void)
+{
+    score_radio_t r[4];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:23", 5180, -70, 0, 0);
+    put("02:00:00:00:00:24", 5200, -40, 40, 5190);
+    CHECK_EQ_INT(GROUP(r), 2);
+    CHECK_EQ_INT(r[0].freq_mhz, 5180);
+    CHECK_EQ_INT(r[0].level_dbm, -70);
+    CHECK_EQ_INT(r[0].width_mhz, 0);
+}
+
+static void test_radios_max_caps_output(void)
+{
+    score_radio_t r[2];
+
+    memset(&scan, 0, sizeof(scan));
+    put("02:00:00:00:00:10", 2412, -40, 0, 0);
+    put("02:00:00:00:00:20", 2412, -41, 0, 0);
+    put("02:00:00:00:00:30", 2412, -42, 0, 0);
+    CHECK_EQ_INT(score_group_radios(&scan, r, 2), 2);
+    CHECK_EQ_INT(score_group_radios(&scan, r, 0), 0);
+}
+
 int main(void)
 {
     RUN(test_edge_loss_20);
@@ -252,5 +577,27 @@ int main(void)
     RUN(test_narrow_overlap_and_cover_guards);
     RUN(test_other_band_none);
     RUN(test_score_curve);
+    RUN(test_radios_one_block_once);
+    RUN(test_radios_first_octet_ignored);
+    RUN(test_radios_other_frequency_separate);
+    RUN(test_radios_other_block_separate);
+    RUN(test_radios_width_from_strongest_known);
+    RUN(test_radios_width_survives_weaker_unknown);
+    RUN(test_radios_level_from_later_member);
+    RUN(test_radios_interleaved);
+    RUN(test_radios_excluded_entry_never_joins);
+    RUN(test_radios_frequency_separation_values);
+    RUN(test_radios_no_width_is_0);
+    RUN(test_radios_equal_strength_order_free);
+    RUN(test_radios_equal_width_lower_centre);
+    RUN(test_radios_malformed_bssid_alone);
+    RUN(test_radios_skip_same_router_and_unknown_channel);
+    RUN(test_radios_not_connected_keeps_all);
+    RUN(test_radios_max_caps_output);
+    RUN(test_radios_count_clamped);
+    RUN(test_radios_last_slot_of_full_scan);
+    RUN(test_radios_stronger_width_beats_weaker_wider);
+    RUN(test_radios_middle_bytes_matter);
+    RUN(test_radios_frequency_keeps_width_apart);
     return test_finish();
 }

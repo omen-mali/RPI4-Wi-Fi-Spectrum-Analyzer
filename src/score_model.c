@@ -117,3 +117,80 @@ float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float pe
 
     return score > 0.0 ? (float)score : 0.0f;
 }
+
+typedef struct {
+    unsigned char mac[6];
+    uint8_t       parsed;
+    uint8_t       counted;
+} entry_info_t;
+
+static int same_radio(const scan_buffer_t *scan, const entry_info_t *info, size_t a, size_t b)
+{
+    return scan->entries[a].freq_mhz == scan->entries[b].freq_mhz && info[a].parsed &&
+           info[b].parsed && scan_block_equal(info[a].mac, info[b].mac);
+}
+
+static int better_width(const scan_result_t *a, const scan_result_t *b)
+{
+    if (a->signal_dbm != b->signal_dbm) {
+        return a->signal_dbm > b->signal_dbm;
+    }
+    if (a->ies.width_mhz != b->ies.width_mhz) {
+        return a->ies.width_mhz > b->ies.width_mhz;
+    }
+    return a->ies.center_mhz < b->ies.center_mhz;
+}
+
+/* @p first must be the radio's earliest counted entry. */
+static score_radio_t radio_of(const scan_buffer_t *scan, const entry_info_t *info, size_t n,
+                              size_t first)
+{
+    const scan_result_t *lead  = &scan->entries[first];
+    const scan_result_t *width = lead->ies.width_mhz ? lead : NULL;
+    int8_t               level = lead->signal_dbm;
+
+    for (size_t j = first + 1; j < n; j++) {
+        const scan_result_t *e = &scan->entries[j];
+
+        if (!info[j].counted || !same_radio(scan, info, first, j)) {
+            continue;
+        }
+        if (e->signal_dbm > level) {
+            level = e->signal_dbm;
+        }
+        if (e->ies.width_mhz && (!width || better_width(e, width))) {
+            width = e;
+        }
+    }
+    return (score_radio_t){
+        .freq_mhz   = lead->freq_mhz,
+        .width_mhz  = width ? width->ies.width_mhz : 0,
+        .center_mhz = width ? width->ies.center_mhz : 0,
+        .level_dbm  = level,
+    };
+}
+
+size_t score_group_radios(const scan_buffer_t *scan, score_radio_t *out, size_t max)
+{
+    entry_info_t info[MAX_SCAN_RESULTS];
+    const size_t n = scan->count < MAX_SCAN_RESULTS ? scan->count : MAX_SCAN_RESULTS;
+    size_t       radios = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        const scan_result_t *e = &scan->entries[i];
+
+        info[i].parsed  = (uint8_t)scan_parse_bssid(e->bssid, info[i].mac);
+        info[i].counted = e->band != BAND_UNKNOWN && !scan_is_same_router(e, &scan->link);
+    }
+    for (size_t i = 0; i < n && radios < max; i++) {
+        int first = info[i].counted;
+
+        for (size_t j = 0; first && j < i; j++) {
+            first = !info[j].counted || !same_radio(scan, info, j, i);
+        }
+        if (first) {
+            out[radios++] = radio_of(scan, info, n, i);
+        }
+    }
+    return radios;
+}

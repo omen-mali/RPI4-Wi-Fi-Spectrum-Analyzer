@@ -8,6 +8,9 @@
 #ifndef WIFI_SPECTRUM_SCORE_MODEL_H
 #define WIFI_SPECTRUM_SCORE_MODEL_H
 
+#include "config.h"
+
+#include <stddef.h>
 #include <stdint.h>
 
 #define SCORE_WEIGHT_FLOOR_DBM (-90)
@@ -64,5 +67,18 @@ score_group_t score_radio_on_channel(const score_radio_t *r, uint16_t cand_freq_
  *         load = (2 * (same + cover) + 3 * overlap) / (2 * SCORE_SPAN).
  */
 float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float penalty);
+
+/**
+ * @brief One radio per frequency and BSSID block.
+ *
+ * Entries that are the connected router's or on an unknown frequency are left out, and an
+ * unparseable BSSID is a radio of its own. The level is the strongest entry's. The width and
+ * centre come from the strongest entry whose width is not 0, then the wider, then the lower
+ * centre. They are 0 when no entry has a width.
+ *
+ * @param[out] out Room for @p max radios.
+ * @return The radios written, at most @p max.
+ */
+size_t score_group_radios(const scan_buffer_t *scan, score_radio_t *out, size_t max);
 
 #endif /* WIFI_SPECTRUM_SCORE_MODEL_H */

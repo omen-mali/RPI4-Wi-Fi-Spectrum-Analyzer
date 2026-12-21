@@ -5,9 +5,10 @@ import os
 import subprocess
 import unittest
 
-from jsonl_schema import (all_required, key_table, load, order_problems, pick_release,
-                          reader_problems, release_problems, required, table_problems, tagged_keys)
-from test_jsonl_contract import ORDER
+from jsonl_schema import (all_required, compared, key_table, load, order_problems, pick_release,
+                          reader_problems, release_problems, required, schema_number, table_problems,
+                          tagged_keys)
+from test_jsonl_contract import ORDER, made_up_2
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CONTRACT_TEST = "tests/scripts/test_jsonl_contract.py"
@@ -186,15 +187,34 @@ class TableProblemsTest(unittest.TestCase):
 class ReleaseProblemsTest(unittest.TestCase):
     def test_schema_number_changes(self):
         current = load()
-        raised = copy.deepcopy(current)
-        for e in raised["$defs"].values():
-            e["properties"]["schema"] = {"const": 2}
+        raised = made_up_2(current)
         skip, problems = release_problems("v2.0.0", None, key_table(current), {}, raised, ORDER)
         self.assertIn("raised from 1 to 2", skip)
         self.assertEqual(problems, [])
         skip, problems = release_problems("v3.0.0", raised, None, {}, current, ORDER)
         self.assertIsNone(skip)
         self.assertTrue(any("lowered from 2 to 1" in p for p in problems), problems)
+
+    def test_release_check_ignores_older_captures(self):
+        current = load()
+        two = made_up_2(current)
+        old = ['{"schema":1,"type":"dropped","count":1,"n":2}']
+        new = ['{"schema":2,"type":"dropped","count":1,"extra":1}']
+        self.assertEqual(release_problems("v3.0.0", two, None, {"old.jsonl": old, "new.jsonl": new},
+                                          two, ORDER), (None, []))
+        bad = ['{"schema":2,"type":"dropped","count":1}']
+        skip, problems = release_problems("v3.0.0", two, None, {"old.jsonl": old, "new.jsonl": bad},
+                                          two, ORDER)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("new.jsonl:1: "), problems)
+
+    def test_compared(self):
+        one, two, bad = ['{"schema":1,"type":"dropped"}'], ['{"schema":2}'], ["nope"]
+        self.assertTrue(compared(one, 1))
+        self.assertFalse(compared(one, 2))
+        self.assertTrue(compared(one + two, 2))
+        self.assertTrue(compared(bad, 2))
+        self.assertTrue(compared([], 2))
 
     def test_empty_baseline_fails(self):
         self.assertEqual(release_problems("v1.0.1", None, None, {}, load(), ORDER),
@@ -215,6 +235,13 @@ class ReleaseProblemsTest(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertTrue(problems[0].startswith("x.jsonl:1: "), problems)
                 self.assertIn(what, problems[0])
+
+    def test_null_line_reported(self):
+        current = load()
+        lines = ['{"schema":1,"type":"dropped","count":1}', "null"]
+        skip, problems = release_problems("v9.0.0", current, None, {"x.jsonl": lines}, current,
+                                          ORDER)
+        self.assertEqual(problems, ["x.jsonl:2: not an object: None"])
 
     def test_cycle_order_reported(self):
         lines = ['{"schema":1,"type":"scan","cycle":1,"mono_ms":1,"scan_ms":1,"ap_count":0,'
@@ -284,7 +311,8 @@ class LastReleaseTest(unittest.TestCase):
         if skip:
             self.skipTest(skip)
         self.assertEqual(problems, [], "against %s" % tag)
-        print("\n  compared with %s: %d captures" % (tag, len(captures)), end=" ")
+        used = sum(compared(lines, schema_number(load())) for lines in captures.values())
+        print("\n  compared with %s: %d of %d captures" % (tag, used, len(captures)), end=" ")
 
 
 if __name__ == "__main__":

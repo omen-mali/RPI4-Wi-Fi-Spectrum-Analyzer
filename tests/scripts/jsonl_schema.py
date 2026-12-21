@@ -119,6 +119,26 @@ def load(text=None):
     return schema
 
 
+def frozen_path(n, directory=os.path.dirname(SCHEMA_PATH)):
+    return os.path.join(directory, "jsonl.schema-%d.json" % n)
+
+
+def load_number(n, current=None, *, directory=os.path.dirname(SCHEMA_PATH)):
+    """The schema numbered n: current (default: the file) if it carries n, else its frozen file."""
+    current = load() if current is None else current
+    if schema_number(current) == n:
+        return current
+    try:
+        with open(frozen_path(n, directory), encoding="utf-8") as f:
+            schema = load(f.read())
+    except FileNotFoundError:
+        raise ValueError("no schema %d: %s is missing" % (n, frozen_path(n, directory))) from None
+    if schema_number(schema) != n:
+        raise ValueError("%s carries schema %d, not %d"
+                         % (frozen_path(n, directory), schema_number(schema), n))
+    return schema
+
+
 def key_table(schema):
     """Event type to [(key, spec)] after schema and type, in wire order."""
     return {name: [(k, spec_of(v)) for k, v in list(e["properties"].items())[2:]]
@@ -197,8 +217,11 @@ def all_required(keys):
     return {name: {k for k, _ in event} for name, event in keys.items()}
 
 
-def table_problems(old, old_required, new):
-    """What in schema new breaks a reader of the old key table, for the same schema number."""
+def table_problems(old, old_required, new, added_required=False):
+    """What in schema new breaks a reader of the old key table.
+
+    A key added after the old ones may be required only when added_required is set.
+    """
     table, req, out = key_table(new), required(new), []
     for name, keys in old.items():
         if name not in table:
@@ -217,9 +240,32 @@ def table_problems(old, old_required, new):
                 out.append("%s.%s: %s" % (name, key, "no longer required"
                                           if key in old_required[name] else "now required"))
         else:
-            out += ["%s.%s: an added key can't be required" % (name, k)
-                    for k, _ in cur[len(keys):] if k in req[name]]
+            if not added_required:
+                out += ["%s.%s: an added key can't be required" % (name, k)
+                        for k, _ in cur[len(keys):] if k in req[name]]
     return out
+
+
+def frozen_problems(old, new):
+    """What in schema new breaks a reader of the older schema old."""
+    return table_problems(key_table(old), required(old), new, True)
+
+
+def parse_line(line):
+    return json.loads(line, object_pairs_hook=unique_keys, parse_constant=not_json)
+
+
+def compared(lines, number):
+    """Whether a capture is checked against schema number: it carries it, or no number at all."""
+    numbers = set()
+    for line in lines:
+        try:
+            event = parse_line(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and type(event.get("schema")) is int:
+            numbers.add(event["schema"])
+    return not numbers or number in numbers
 
 
 def release_problems(tag, tag_schema, tag_keys, captures, current, order):
@@ -238,15 +284,17 @@ def release_problems(tag, tag_schema, tag_keys, captures, current, order):
         return None, ["schema lowered from %d to %d since %s" % (number, now, tag)]
     out = table_problems(base, base_required, current)
     for name, lines in captures.items():
+        if not compared(lines, now):
+            continue
         events = []
         for n, line in enumerate(lines, 1):
             try:
-                event = json.loads(line, object_pairs_hook=unique_keys, parse_constant=not_json)
+                event = parse_line(line)
             except ValueError as e:
                 out.append("%s:%d: %s" % (name, n, e))
-                event = None
-            else:
-                out += ["%s:%d: %s" % (name, n, p) for p in reader_problems(event, current)]
+                events.append(None)
+                continue
+            out += ["%s:%d: %s" % (name, n, p) for p in reader_problems(event, current)]
             events.append(event)
         out += order_problems({name: events}, order)
     return None, out

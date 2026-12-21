@@ -1,12 +1,13 @@
-"""Checks every tests/fixtures/jsonl capture against docs/jsonl.schema.json."""
+"""Checks every tests/fixtures/jsonl capture against the schema its lines' number names."""
 
+import copy
 import glob
 import json
 import os
 import re
 import unittest
 
-from jsonl_schema import fits, key_table, load, required, schema_number
+from jsonl_schema import fits, key_table, load, load_number, required, schema_number
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -14,7 +15,6 @@ CAPTURES = sorted(glob.glob(os.path.join(ROOT, "tests", "fixtures", "jsonl", "*.
 
 SCHEMA = load()
 KEYS = key_table(SCHEMA)
-NUMBER = schema_number(SCHEMA)
 
 # Keys a release added after 2.0.0. A capture from an older release lacks them all.
 ADDED_IN = {"ap": {"width": (2, 1, 0), "center": (2, 1, 0), "stations": (2, 1, 0),
@@ -68,18 +68,19 @@ def ap_value_problems(e):
     return out
 
 
-def event_problems(e, version=None):
+def event_problems(e, version=None, schema=SCHEMA):
     """What's wrong with one event's schema, type, keys and value types.
 
     version is the stream's start version: keys added after it may all be missing.
     """
     if not isinstance(e, dict) or list(e)[:2] != ["schema", "type"]:
         return ["doesn't start with schema and type"]
-    if not fits(e["schema"], "int") or e["schema"] != NUMBER:
-        return ["schema isn't %d" % NUMBER]
-    if not isinstance(e["type"], str) or e["type"] not in KEYS:
+    number, table = schema_number(schema), key_table(schema)
+    if not fits(e["schema"], "int") or e["schema"] != number:
+        return ["schema isn't %d" % number]
+    if not isinstance(e["type"], str) or e["type"] not in table:
         return ["unknown type %r" % (e["type"],)]
-    keys = KEYS[e["type"]]
+    keys = table[e["type"]]
     added = ADDED_IN.get(e["type"], {})
     older = [k for k, v in added.items() if version is not None and version < v]
     if list(e)[2:] not in ([k for k, _ in keys], [k for k, _ in keys if k not in older]):
@@ -119,13 +120,13 @@ def cycle_problems(group):
     return out
 
 
-def stream_problems(events):
+def stream_problems(events, schema=SCHEMA):
     """What's wrong with a whole stream, as "line N: ..." strings."""
     out, groups, cur, last_cycle = [], [], None, None
     start = events[0] if events and type_of(events[0]) == "start" else None
     version = version_of(start)
     for n, e in enumerate(events, 1):
-        bad = event_problems(e, version)
+        bad = event_problems(e, version, schema)
         if bad:
             out += ["line %d: %s" % (n, p) for p in bad]
             continue
@@ -173,6 +174,19 @@ def stream_problems(events):
     return out
 
 
+def capture_problems(events, current=SCHEMA):
+    """stream_problems against the schema number the capture's lines carry."""
+    numbers = {e["schema"] for e in events if isinstance(e, dict)
+               and type(e.get("schema")) is int}
+    if len(numbers) > 1:
+        return ["lines carry more than one schema: %s" % sorted(numbers)]
+    try:
+        schema = load_number(numbers.pop(), current) if numbers else current
+    except ValueError as e:
+        return [str(e)]
+    return stream_problems(events, schema)
+
+
 def load_all():
     events = {}
     for path in CAPTURES:
@@ -182,6 +196,17 @@ def load_all():
 
 
 EVENTS = load_all()
+
+
+def made_up_2(schema):
+    """An in-memory schema 2: every event's schema const raised, a key added at the end."""
+    out = copy.deepcopy(schema)
+    for e in out["$defs"].values():
+        e["properties"]["schema"] = {"const": 2}
+    out["$defs"]["dropped"]["properties"]["extra"] = {"type": "integer"}
+    out["$defs"]["dropped"]["required"].append("extra")
+    return out
+
 
 DEFAULTS = {
     "start": {"version": "1", "iface": "bcm0", "country": "CA", "radio_country": "CA",
@@ -212,7 +237,25 @@ def stream(*specs):
 class JsonlContractTest(unittest.TestCase):
     def test_captures_pass(self):
         for name, events in EVENTS.items():
-            self.assertEqual(stream_problems(events), [], name)
+            self.assertEqual(capture_problems(events), [], name)
+
+    def test_capture_checked_against_its_own_schema(self):
+        current = made_up_2(SCHEMA)
+        self.assertEqual(capture_problems(EVENTS["basic-cycle.jsonl"], current), [])
+        for name, events in EVENTS.items():
+            self.assertEqual(capture_problems(events, current), [], name)
+        events = EVENTS["basic-cycle.jsonl"]
+        problems = capture_problems([dict(e, schema=7) for e in events], current)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no schema 7", problems[0])
+        problems = capture_problems([dict(e, schema=2) if n % 2 else e
+                                     for n, e in enumerate(events)], current)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("more than one schema", problems[0])
+        first = next(n for n, e in enumerate(events) if e["type"] == "ap")
+        problems = capture_problems(events[:first] + [dict(events[first], dbm="x")]
+                                    + events[first + 1:], current)
+        self.assertTrue(any("dbm='x'" in p for p in problems), problems)
 
     def test_pi_captures_have_cycles(self):
         pis = {name: ev for name, ev in EVENTS.items() if name.startswith("pi-")}

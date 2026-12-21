@@ -117,8 +117,6 @@ static void test_empty_scan_picks_first_clear_channels(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
     CHECK_EQ_INT(r.best_channel_5ghz, 36);
-    CHECK_NEAR(r.best_score_2_4ghz, 100.0, 1e-4);
-    CHECK_NEAR(r.best_score_5ghz, 100.0, 1e-4);
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 1000);
     CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
 }
@@ -413,7 +411,7 @@ static void test_scores_rank_as_printed(void)
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 263);
     CHECK_EQ_INT(r.best_channel_5ghz, 36);
     CHECK_EQ_INT(r.best_tenths_5ghz, 262);
-    CHECK(r.best_score_5ghz == metric(&r, 36)->score);
+    CHECK_EQ_INT(r.best_tenths_5ghz, metric(&r, 36)->score_tenths);
     CHECK_EQ_INT(metric(&r, 136)->cover_radios, 4);
     CHECK_EQ_INT(metric(&r, 104)->cover_radios, 4);
 
@@ -564,8 +562,8 @@ static void test_analyze_off_grid_changes_nothing(void)
     }
     CHECK_EQ_INT(got.best_channel_2_4ghz, want.best_channel_2_4ghz);
     CHECK_EQ_INT(got.best_channel_5ghz, want.best_channel_5ghz);
-    CHECK(got.best_score_2_4ghz == want.best_score_2_4ghz);
-    CHECK(got.best_score_5ghz == want.best_score_5ghz);
+    CHECK_EQ_INT(got.best_tenths_2_4ghz, want.best_tenths_2_4ghz);
+    CHECK_EQ_INT(got.best_tenths_5ghz, want.best_tenths_5ghz);
 }
 
 static void test_analyze_channel_14_still_overlaps(void)
@@ -1009,8 +1007,8 @@ static void test_missed_publish_keeps_its_overruns(void)
     out = arig_wait_type("analysis", 2);
     CHECK(out != NULL);
     if (out) {
-        CHECK(strstr(out, "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":2}\n"
-                          "{\"schema\":1,\"type\":\"scan\",\"cycle\":4,") != NULL);
+        CHECK(strstr(out, "{\"schema\":2,\"type\":\"overrun\",\"skipped\":2,\"total\":2}\n"
+                          "{\"schema\":2,\"type\":\"scan\",\"cycle\":4,") != NULL);
         CHECK(strstr(out, "\"cycle\":2,") == NULL);
     }
 
@@ -1021,8 +1019,8 @@ static void test_missed_publish_keeps_its_overruns(void)
     if (out) {
         CHECK_EQ_INT(overrun_skips(out, &lines), 4);
         CHECK_EQ_INT(lines, 2);
-        CHECK(strstr(out, "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":4}\n"
-                          "{\"schema\":1,\"type\":\"scan\",\"cycle\":7,") != NULL);
+        CHECK(strstr(out, "{\"schema\":2,\"type\":\"overrun\",\"skipped\":2,\"total\":4}\n"
+                          "{\"schema\":2,\"type\":\"scan\",\"cycle\":7,") != NULL);
     }
 
     (void)arig_stop();
@@ -1049,14 +1047,14 @@ static void test_failed_cycle_emits_scan_failed(void)
     out = arig_wait_type("scan_failed", 1);
     CHECK(out != NULL);
     if (out) {
-        CHECK(strstr(out, "{\"schema\":1,\"type\":\"overrun\",\"skipped\":3,\"total\":3}\n"
-                          "{\"schema\":1,\"type\":\"scan_failed\",\"cycle\":4,"
+        CHECK(strstr(out, "{\"schema\":2,\"type\":\"overrun\",\"skipped\":3,\"total\":3}\n"
+                          "{\"schema\":2,\"type\":\"scan_failed\",\"cycle\":4,"
                           "\"reason\":\"SCAN_RESULTS failed\"}\n") != NULL);
         CHECK(strstr(out, "\"type\":\"scan\",\"cycle\":4") == NULL);
     }
     CHECK_EQ_INT(channel_analyzer_get_results(arig.analyzer, &after), 0);
     CHECK_EQ_INT(after.best_channel_2_4ghz, before.best_channel_2_4ghz);
-    CHECK_NEAR(after.best_score_2_4ghz, before.best_score_2_4ghz, 1e-6);
+    CHECK_EQ_INT(after.best_tenths_2_4ghz, before.best_tenths_2_4ghz);
 
     arig_publish(3000000, 5, 3, NULL);
     out = arig_wait_type("analysis", 2);
@@ -1097,6 +1095,24 @@ static void test_logs_print_tenths(void)
                  "same=0.0000 cover=4.0000 overlap=0.0000 penalty=5.0, score=20.9") != NULL);
 }
 
+static void test_floor_level_counts_no_radio(void)
+{
+    scan_buffer_t     s;
+    analysis_result_t r;
+
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 6, 2437, -90, BAND_2_4_GHZ);
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    CHECK_EQ_INT(metric(&r, 6)->ap_count, 1);
+    CHECK_EQ_INT(metric(&r, 6)->same_radios, 0);
+    CHECK_EQ_INT(metric(&r, 6)->same_n, 0);
+
+    s.entries[0].signal_dbm = -89;
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    CHECK_EQ_INT(metric(&r, 6)->same_radios, 1);
+    CHECK_EQ_INT(metric(&r, 6)->same_n, 1);
+}
+
 static void test_golden_basic_scan(void)
 {
     static const struct { uint8_t ch; double score; } want[] = {
@@ -1110,8 +1126,8 @@ static void test_golden_basic_scan(void)
 
     CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
     CHECK_EQ_INT(r.best_channel_5ghz, 40);
-    CHECK_NEAR(r.best_score_2_4ghz, 62.6866, 1e-4);
-    CHECK_NEAR(r.best_score_5ghz, 100.0, 1e-4);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 627);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
         CHECK_NEAR(metric(&r, want[i].ch)->score, want[i].score, 1e-4);
     }
@@ -1142,6 +1158,7 @@ int main(void)
     RUN(test_analyze_off_grid_changes_nothing);
     RUN(test_unii4_ap_still_reaches);
     RUN(test_analyze_channel_14_still_overlaps);
+    RUN(test_floor_level_counts_no_radio);
     RUN(test_golden_basic_scan);
     RUN(test_connected_ap_excluded);
     RUN(test_analyze_off_table_link_keeps_neighbours);

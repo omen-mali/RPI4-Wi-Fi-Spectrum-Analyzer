@@ -119,6 +119,19 @@ float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float pe
     return score > 0.0 ? (float)score : 0.0f;
 }
 
+int32_t score_penalty_tenths(penalty_reason_t reason)
+{
+    switch (reason) {
+    case PENALTY_DFS:
+        return SCORE_PENALTY_DFS_TENTHS;
+    case PENALTY_NOT_1_6_11:
+        return SCORE_PENALTY_NOT_1_6_11_TENTHS;
+    case PENALTY_NONE:
+    default:
+        return 0;
+    }
+}
+
 /*
  * With half load H = NUM / DEN and load L / D, D = SCORE_OVERLAP_DEN * SCORE_SPAN:
  * 100 / (1 + L / (D * H)) = 100 * NUM * D / (NUM * D + DEN * L).

@@ -11,11 +11,13 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ### Added
 - An AP on 5845, 5865 or 5885 MHz has `ch` 169, 173 or 177, where it had 0. No country allows
   these channels, so they are never recommended.
+- `-j` `start` and `channel` events carry the parts of each score, so a reader can rebuild it
+  (`docs/JSON-OUTPUT.md`). `docs/jsonl.schema-1.json` keeps schema 1 for 2.x captures.
 
 ### Changed
 - **Breaking:** A channel's score counts each radio that reaches it by its signal there and by
   whether the radio is on the channel, covers it with a wider width or only overlaps it. Scores
-  and recommended channels change, and no score is below 0.
+  and recommended channels change, and no score is below 0. `-j` is schema 2.
 
 ## [2.1.1] - 2026-12-18
 

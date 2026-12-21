@@ -252,6 +252,14 @@ static void test_score_tenths(void)
     CHECK(SCORE_HALF_LOAD == 1.4);
 }
 
+static void test_penalty_tenths(void)
+{
+    CHECK_EQ_INT(score_penalty_tenths(PENALTY_NONE), 0);
+    CHECK_EQ_INT(score_penalty_tenths(PENALTY_DFS), 50);
+    CHECK_EQ_INT(score_penalty_tenths(PENALTY_NOT_1_6_11), 150);
+    CHECK_EQ_INT(score_penalty_tenths((penalty_reason_t)7), 0);
+}
+
 static void test_score_tenths_sweep(void)
 {
     static const int32_t penalties[] = { 0, 50, 150 };
@@ -626,6 +634,7 @@ int main(void)
     RUN(test_other_band_none);
     RUN(test_score_curve);
     RUN(test_score_tenths);
+    RUN(test_penalty_tenths);
     RUN(test_score_tenths_sweep);
     RUN(test_radios_one_block_once);
     RUN(test_radios_first_octet_ignored);

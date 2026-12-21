@@ -178,12 +178,14 @@ static void test_start_line(void)
     (void)log_capture_end();
 
     CHECK_STR(slurp(NULL, sink),
-              "{\"schema\":1,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
+              "{\"schema\":2,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
               "\"iface\":\"bcm0\",\"country\":\"CA\",\"radio_country\":null,"
-              "\"period_ms\":10000,\"wake_tolerance_ns\":0}\n"
-              "{\"schema\":1,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
+              "\"period_ms\":10000,\"wake_tolerance_ns\":0,\"score_model\":2,"
+              "\"overlap_factor\":1.5,\"half_load\":1.4}\n"
+              "{\"schema\":2,\"type\":\"start\",\"version\":\"" APP_VERSION "\","
               "\"iface\":\"bcm0\",\"country\":\"US\",\"radio_country\":\"CA\","
-              "\"period_ms\":5000,\"wake_tolerance_ns\":1000}\n");
+              "\"period_ms\":5000,\"wake_tolerance_ns\":1000,\"score_model\":2,"
+              "\"overlap_factor\":1.5,\"half_load\":1.4}\n");
     fclose(sink);
 }
 
@@ -200,7 +202,7 @@ static void test_shutdown_line(void)
     events_shutdown(1);
     (void)log_capture_end();
 
-    CHECK_STR(slurp(NULL, sink), "{\"schema\":1,\"type\":\"shutdown\",\"exit_code\":1}\n");
+    CHECK_STR(slurp(NULL, sink), "{\"schema\":2,\"type\":\"shutdown\",\"exit_code\":1}\n");
     fclose(sink);
 }
 
@@ -262,16 +264,141 @@ static void test_edge_cycle_matches_golden(void)
     result.channels[0].ap_count       = 1;
     result.channels[0].avg_signal_dbm = -48;
     result.channels[0].max_signal_dbm = -48;
-    result.channels[0].score          = -12.3f;
-    result.channels[0].score_tenths   = -123;
+    result.channels[0].same_radios    = 1;
+    result.channels[0].same_n         = 30;
+    result.channels[0].score          = 58.3f;
+    result.channels[0].score_tenths   = 583;
     result.best_channel_2_4ghz = 6;
-    result.best_score_2_4ghz   = -12.3f;
-    result.best_tenths_2_4ghz  = -123;
+    result.best_tenths_2_4ghz  = 583;
 
     const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"freq\":null,\"rssi\":null,\"linkspeed\":null}") != NULL);
     CHECK(strstr(out, "\"best_5_ch\":null,\"best_5_score\":null") != NULL);
     check_golden(out, "edge-cycle.jsonl");
+}
+
+/** Channel @p ch's line in @p out, without its newline, or "" when there is none. */
+static const char *channel_line(const char *out, unsigned ch)
+{
+    static char line[LOG_LINE_MAX];
+    char        key[48];
+    const char *p;
+    size_t      n;
+
+    snprintf(key, sizeof(key), "\"type\":\"channel\",\"cycle\":7,\"ch\":%u,", ch);
+    line[0] = '\0';
+    p = strstr(out, key);
+    CHECK(p != NULL);
+    if (p) {
+        n = strcspn(p, "\n");
+        snprintf(line, sizeof(line), "%.*s", (int)n, p);
+    }
+    return line;
+}
+
+/** @p text with the start line's version replaced by 0.0.0, so a release needs no new golden. */
+static const char *without_version(const char *text)
+{
+    static char out[sizeof(text_)];
+    static const char key[] = "\"version\":\"" APP_VERSION "\"";
+    const char *p = strstr(text, key);
+
+    CHECK(p != NULL);
+    if (!p) {
+        return text;
+    }
+    snprintf(out, sizeof(out), "%.*s\"version\":\"0.0.0\"%s", (int)(p - text), text,
+             p + strlen(key));
+    return out;
+}
+
+static void test_model_cycle_matches_golden(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+    FILE *sink = tmpfile();
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        return;
+    }
+    memset(&scan, 0, sizeof(scan));
+    add_ap(&scan, "02:00:00:00:01:10", 5180, -60);
+    scan.entries[0].ies = (ap_ies_t){ .width_mhz = 80, .center_mhz = 5210 };
+    add_ap(&scan, "02:00:00:00:02:10", 5220, -75);
+    scan.entries[1].ies = (ap_ies_t){ .width_mhz = 20, .center_mhz = 5220 };
+    add_ap(&scan, "02:00:00:00:03:10", 5240, -40);
+    add_ap(&scan, "02:00:00:00:04:10", 2437, -70);
+    add_ap(&scan, "02:00:00:00:05:10", 2432, -75);
+    scan.cycle        = 7;
+    scan.timestamp_ns = 70000000000ULL;
+    scan.scan_ms      = 4000;
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &scan, &result);
+
+    log_capture_begin();
+    CHECK_EQ_INT(logger_events_enable(sink, NULL), 0);
+    events_start("bcm0", "CA", "CA", 10000, 0);
+    events_cycle(&scan, 0, &result);
+    (void)log_capture_end();
+    const char *out = slurp(NULL, sink);
+
+    CHECK_STR(channel_line(out, 44),
+              "\"type\":\"channel\",\"cycle\":7,\"ch\":44,\"freq\":5220,\"band\":\"5\",\"aps\":1,"
+              "\"avg_dbm\":-75,\"max_dbm\":-75,\"score\":40.6,\"penalty\":0.0,"
+              "\"penalty_reason\":null,\"same_radios\":1,\"cover_radios\":1,"
+              "\"overlap_radios\":1,\"same_load\":0.5000,\"cover_load\":0.8000,"
+              "\"overlap_load\":0.5000}");
+    CHECK(strstr(channel_line(out, 6), "\"score\":50.6,\"penalty\":0.0,\"penalty_reason\":null,")
+          != NULL);
+    CHECK(strstr(channel_line(out, 6), "\"same_load\":0.6667,") != NULL);
+    CHECK(strstr(channel_line(out, 6), "\"overlap_load\":0.4667}") != NULL);
+    CHECK(strstr(channel_line(out, 5),
+                 "\"score\":34.1,\"penalty\":15.0,\"penalty_reason\":\"not_1_6_11\",") != NULL);
+    CHECK(strstr(channel_line(out, 52),
+                 "\"score\":60.1,\"penalty\":5.0,\"penalty_reason\":\"dfs\",") != NULL);
+    CHECK(strstr(channel_line(out, 149),
+                 "\"score\":100.0,\"penalty\":0.0,\"penalty_reason\":null,") != NULL);
+    check_golden(without_version(out), "model-cycle.jsonl");
+    fclose(sink);
+}
+
+/* Every field wider than the analyzer can produce: the line must still fit the logger's. */
+static void test_longest_channel_line(void)
+{
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+    channel_metric_t        *m = &result.channels[0];
+    static const char want[] =
+        "{\"schema\":2,\"type\":\"channel\",\"cycle\":18446744073709551615,\"ch\":177,"
+        "\"freq\":5885,\"band\":\"2.4\",\"aps\":9999,\"avg_dbm\":-128,\"max_dbm\":-128,"
+        "\"score\":100.0,\"penalty\":15.0,\"penalty_reason\":\"not_1_6_11\","
+        "\"same_radios\":9997,\"cover_radios\":9998,\"overlap_radios\":9999,"
+        "\"same_load\":999.9000,\"cover_load\":999.9333,\"overlap_load\":999.9667}\n";
+
+    memset(&scan, 0, sizeof(scan));
+    memset(&result, 0, sizeof(result));
+    scan.cycle           = 18446744073709551615ULL;
+    result.channel_count = 1;
+    m->channel_number    = 177;
+    m->freq_mhz          = 5885;
+    m->band              = BAND_2_4_GHZ;
+    m->ap_count          = 9999;
+    m->avg_signal_dbm    = -128;
+    m->max_signal_dbm    = -128;
+    m->score_tenths      = 1000;
+    m->penalty           = 15.0f;
+    m->penalty_reason    = PENALTY_NOT_1_6_11;
+    m->same_radios       = 9997;
+    m->cover_radios      = 9998;
+    m->overlap_radios    = 9999;
+    m->same_n            = 29997;
+    m->cover_n           = 29998;
+    m->overlap_n         = 29999;
+
+    const char *out = run_cycle(&scan, 0, &result);
+    CHECK(strlen(want) < LOG_LINE_MAX);
+    CHECK(strstr(out, want) != NULL);
+    CHECK(strstr(out, "\"type\":\"dropped\"") == NULL);
 }
 
 static void test_scores_print_from_tenths(void)
@@ -295,11 +422,10 @@ static void test_scores_print_from_tenths(void)
         result.channels[0].score          = 99.0f;    /* not what is printed */
         result.channels[0].score_tenths   = cases[i].tenths;
         result.best_channel_5ghz = 36;
-        result.best_score_5ghz   = 99.0f;
         result.best_tenths_5ghz  = cases[i].tenths;
 
         const char *out = run_cycle(&scan, 0, &result);
-        snprintf(want, sizeof(want), "\"max_dbm\":null,\"score\":%s}", cases[i].text);
+        snprintf(want, sizeof(want), "\"max_dbm\":null,\"score\":%s,\"penalty\":", cases[i].text);
         CHECK(strstr(out, want) != NULL);
         snprintf(want, sizeof(want), "\"best_5_ch\":36,\"best_5_score\":%s,", cases[i].text);
         CHECK(strstr(out, want) != NULL);
@@ -418,8 +544,8 @@ static void test_cycle_starts_with_its_overrun(void)
     scan.cycle    = 2;
     scan.overruns = 4;
     static const char head[] =
-        "{\"schema\":1,\"type\":\"overrun\",\"skipped\":1,\"total\":4}\n"
-        "{\"schema\":1,\"type\":\"scan\",\"cycle\":2,";
+        "{\"schema\":2,\"type\":\"overrun\",\"skipped\":1,\"total\":4}\n"
+        "{\"schema\":2,\"type\":\"scan\",\"cycle\":2,";
     const char *out = run_cycle(&scan, 1, &result);
     CHECK(strncmp(out, head, sizeof(head) - 1) == 0);
 }
@@ -443,8 +569,8 @@ static void test_scan_failed_line(void)
     (void)log_capture_end();
 
     CHECK_STR(slurp(NULL, sink),
-              "{\"schema\":1,\"type\":\"overrun\",\"skipped\":2,\"total\":3}\n"
-              "{\"schema\":1,\"type\":\"scan_failed\",\"cycle\":5,"
+              "{\"schema\":2,\"type\":\"overrun\",\"skipped\":2,\"total\":3}\n"
+              "{\"schema\":2,\"type\":\"scan_failed\",\"cycle\":5,"
               "\"reason\":\"a \\\"quoted\\\" reason\"}\n");
     fclose(sink);
 }
@@ -503,6 +629,8 @@ int main(void)
     RUN(test_cycle_escaped_matches_golden);
     RUN(test_own_is_case_insensitive);
     RUN(test_edge_cycle_matches_golden);
+    RUN(test_model_cycle_matches_golden);
+    RUN(test_longest_channel_line);
     RUN(test_scores_print_from_tenths);
     RUN(test_ap_ies_null_when_unknown);
     RUN(test_half_known_width_is_null);

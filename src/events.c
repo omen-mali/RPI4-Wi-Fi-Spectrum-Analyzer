@@ -9,6 +9,7 @@
 #include "events.h"
 #include "logger.h"
 #include "scan_parse.h"
+#include "score_model.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -130,9 +131,11 @@ void events_start(const char *iface, const char *country,
         return;
     }
     emit("start", ",\"version\":\"%s\",\"iface\":%s,\"country\":%s,"
-         "\"radio_country\":%s,\"period_ms\":%u,\"wake_tolerance_ns\":%u}",
+         "\"radio_country\":%s,\"period_ms\":%u,\"wake_tolerance_ns\":%u,"
+         "\"score_model\":%d,\"overlap_factor\":%g,\"half_load\":%g}",
          APP_VERSION, json_str(ifs, iface), json_str(cs, country),
-         json_str(rcs, radio_country), period_ms, wake_tolerance_ns);
+         json_str(rcs, radio_country), period_ms, wake_tolerance_ns, SCORE_MODEL,
+         SCORE_OVERLAP_FACTOR, SCORE_HALF_LOAD);
 }
 
 /** @return How many entries are on the connected AP's router (left out of scoring). */
@@ -193,19 +196,52 @@ static const char *tenths_str(char *buf, size_t size, int32_t tenths)
     return buf;
 }
 
+/** A load numerator over SCORE_SPAN, rounded to four decimals: n / 30 is never half-way. */
+static const char *load_str(char *buf, size_t size, uint32_t n)
+{
+    const uint64_t t = ((uint64_t)n * 10000u + SCORE_SPAN / 2) / SCORE_SPAN;
+
+    snprintf(buf, size, "%llu.%04u", (unsigned long long)(t / 10000u),
+             (unsigned)(t % 10000u));
+    return buf;
+}
+
+static const char *penalty_reason_json(uint8_t reason)
+{
+    switch (reason) {
+    case PENALTY_DFS:
+        return "\"dfs\"";
+    case PENALTY_NOT_1_6_11:
+        return "\"not_1_6_11\"";
+    default:
+        return "null";
+    }
+}
+
 static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
 {
     for (size_t i = 0; i < r->channel_count; i++) {
         const channel_metric_t *m = &r->channels[i];
-        char avg[8], max[8], score[16];
+        char avg[8], max[8], score[16], penalty[16];
+        char same[24], cover[24], overlap[24];
 
         emit("channel", ",\"cycle\":%llu,\"ch\":%u,\"freq\":%u,\"band\":\"%s\","
-             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s}",
+             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s,\"penalty\":%s,"
+             "\"penalty_reason\":%s,\"same_radios\":%u,\"cover_radios\":%u,"
+             "\"overlap_radios\":%u,\"same_load\":%s,\"cover_load\":%s,"
+             "\"overlap_load\":%s}",
              cycle, (unsigned)m->channel_number, (unsigned)m->freq_mhz,
              band_name(m->band, m->freq_mhz), (unsigned)m->ap_count,
              json_int(avg, sizeof(avg), m->ap_count > 0, m->avg_signal_dbm),
              json_int(max, sizeof(max), m->ap_count > 0, m->max_signal_dbm),
-             tenths_str(score, sizeof(score), m->score_tenths));
+             tenths_str(score, sizeof(score), m->score_tenths),
+             tenths_str(penalty, sizeof(penalty),
+                        score_penalty_tenths((penalty_reason_t)m->penalty_reason)),
+             penalty_reason_json(m->penalty_reason),
+             (unsigned)m->same_radios, (unsigned)m->cover_radios,
+             (unsigned)m->overlap_radios, load_str(same, sizeof(same), m->same_n),
+             load_str(cover, sizeof(cover), m->cover_n),
+             load_str(overlap, sizeof(overlap), m->overlap_n));
     }
 }
 

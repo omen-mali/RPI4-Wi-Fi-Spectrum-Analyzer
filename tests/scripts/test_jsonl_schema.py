@@ -8,7 +8,7 @@ import unittest
 
 from jsonl_schema import (DIALECT, SCHEMA_PATH, doc_table, frozen_problems, key_table, load,
                           load_number, pick_release, schema_number)
-from test_jsonl_contract import made_up_2
+from test_jsonl_contract import made_up_next
 from test_jsonl_release import changed, drop, git_out, show, swap
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -42,8 +42,8 @@ class SchemaTest(unittest.TestCase):
             "dropped.count": lambda s, d: props(d, "dropped",
                                                 count={"type": ["integer", "string"]}),
             "overrun.type": lambda s, d: props(d, "overrun", type={"const": "dropped"}),
-            "shutdown.schema": lambda s, d: props(d, "shutdown", schema={"const": 2}),
-            "start.schema": lambda s, d: props(d, "start", schema={"const": 2}),
+            "shutdown.schema": lambda s, d: props(d, "shutdown", schema={"const": 3}),
+            "start.schema": lambda s, d: props(d, "start", schema={"const": 3}),
             "link.rssi": lambda s, d: d["link"]["properties"].pop("rssi"),
             "oneOf": lambda s, d: s["oneOf"].pop(),
             "root.not": lambda s, d: s.update({"not": {}}),
@@ -65,10 +65,11 @@ class SchemaTest(unittest.TestCase):
                 self.assertIn(where, str(cm.exception))
 
     def test_load_number(self):
-        two = made_up_2(load())
-        self.assertEqual(load_number(1), load())
-        self.assertEqual(load_number(1, two), load(frozen_text(1)))
-        self.assertIs(load_number(2, two), two)
+        three = made_up_next(load())
+        self.assertEqual(load_number(1), load(frozen_text(1)))
+        self.assertEqual(load_number(2), load())
+        self.assertEqual(load_number(1, three), load(frozen_text(1)))
+        self.assertIs(load_number(3, three), three)
         with self.assertRaises(ValueError) as cm:
             load_number(9)
         self.assertIn("no schema 9", str(cm.exception))
@@ -77,7 +78,7 @@ class SchemaTest(unittest.TestCase):
             with open(os.path.join(d, "jsonl.schema-5.json"), "w", encoding="utf-8") as f:
                 f.write(frozen_text(1))
             with self.assertRaises(ValueError) as cm:
-                load_number(5, two, directory=d)
+                load_number(5, three, directory=d)
             self.assertIn("carries schema 1, not 5", str(cm.exception))
 
     def test_strict_json(self):

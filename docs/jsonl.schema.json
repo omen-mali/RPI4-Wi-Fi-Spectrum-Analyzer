@@ -17,25 +17,28 @@
     "start": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "start"},
         "version": {"type": "string"},
         "iface": {"type": "string"},
         "country": {"type": "string"},
         "radio_country": {"type": ["string", "null"]},
         "period_ms": {"type": "integer"},
-        "wake_tolerance_ns": {"type": "integer"}
+        "wake_tolerance_ns": {"type": "integer"},
+        "score_model": {"type": "integer"},
+        "overlap_factor": {"type": "number"},
+        "half_load": {"type": "number"}
       },
       "required": [
         "schema", "type", "version", "iface", "country", "radio_country", "period_ms",
-        "wake_tolerance_ns"
+        "wake_tolerance_ns", "score_model", "overlap_factor", "half_load"
       ],
       "additionalProperties": true
     },
     "scan": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "scan"},
         "cycle": {"type": "integer"},
         "mono_ms": {"type": "integer"},
@@ -51,7 +54,7 @@
     "ap": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "ap"},
         "cycle": {"type": "integer"},
         "bssid": {"type": "string"},
@@ -77,7 +80,7 @@
     "link": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "link"},
         "cycle": {"type": "integer"},
         "connected": {"type": "boolean"},
@@ -97,7 +100,7 @@
     "channel": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "channel"},
         "cycle": {"type": "integer"},
         "ch": {"type": "integer"},
@@ -106,17 +109,27 @@
         "aps": {"type": "integer"},
         "avg_dbm": {"type": ["integer", "null"]},
         "max_dbm": {"type": ["integer", "null"]},
-        "score": {"type": "number"}
+        "score": {"type": "number"},
+        "penalty": {"type": "number"},
+        "penalty_reason": {"type": ["string", "null"]},
+        "same_radios": {"type": "integer"},
+        "cover_radios": {"type": "integer"},
+        "overlap_radios": {"type": "integer"},
+        "same_load": {"type": "number"},
+        "cover_load": {"type": "number"},
+        "overlap_load": {"type": "number"}
       },
       "required": [
-        "schema", "type", "cycle", "ch", "freq", "band", "aps", "avg_dbm", "max_dbm", "score"
+        "schema", "type", "cycle", "ch", "freq", "band", "aps", "avg_dbm", "max_dbm", "score",
+        "penalty", "penalty_reason", "same_radios", "cover_radios", "overlap_radios",
+        "same_load", "cover_load", "overlap_load"
       ],
       "additionalProperties": true
     },
     "analysis": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "analysis"},
         "cycle": {"type": "integer"},
         "best_24_ch": {"type": ["integer", "null"]},
@@ -135,7 +148,7 @@
     "scan_failed": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "scan_failed"},
         "cycle": {"type": "integer"},
         "reason": {"type": "string"}
@@ -148,7 +161,7 @@
     "overrun": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "overrun"},
         "skipped": {"type": "integer"},
         "total": {"type": "integer"}
@@ -161,7 +174,7 @@
     "dropped": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "dropped"},
         "count": {"type": "integer"}
       },
@@ -173,7 +186,7 @@
     "shutdown": {
       "type": "object",
       "properties": {
-        "schema": {"const": 1},
+        "schema": {"const": 2},
         "type": {"const": "shutdown"},
         "exit_code": {"type": "integer"}
       },

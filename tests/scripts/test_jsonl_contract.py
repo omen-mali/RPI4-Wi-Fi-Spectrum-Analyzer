@@ -2,12 +2,13 @@
 
 import copy
 import glob
-import json
+import math
 import os
 import re
+import tempfile
 import unittest
 
-from jsonl_schema import fits, key_table, load, load_number, required, schema_number
+from jsonl_schema import fits, key_table, load, load_number, parse_line, required, schema_number
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -68,6 +69,27 @@ def ap_value_problems(e):
     return out
 
 
+PENALTIES = {None: 0, "dfs": 5, "not_1_6_11": 15}
+CHANNEL_COUNTS = ("same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
+                  "overlap_load")
+
+
+def channel_value_problems(e):
+    out = []
+    reason = e["penalty_reason"]
+    if reason not in PENALTIES:
+        out.append("penalty_reason %r isn't dfs, not_1_6_11 or null" % (reason,))
+    elif e["penalty"] != PENALTIES[reason]:
+        out.append("penalty %r doesn't go with penalty_reason %r" % (e["penalty"], reason))
+    out += ["%s %r is negative" % (k, e[k]) for k in CHANNEL_COUNTS if e[k] < 0]
+    return out
+
+
+def non_finite(e):
+    """The keys of event e whose value is an infinite or NaN number."""
+    return [k for k, v in e.items() if type(v) is float and not math.isfinite(v)]
+
+
 def event_problems(e, version=None, schema=SCHEMA):
     """What's wrong with one event's schema, type, keys and value types.
 
@@ -75,6 +97,8 @@ def event_problems(e, version=None, schema=SCHEMA):
     """
     if not isinstance(e, dict) or list(e)[:2] != ["schema", "type"]:
         return ["doesn't start with schema and type"]
+    if non_finite(e):
+        return ["%s=%r isn't a finite number" % (k, e[k]) for k in non_finite(e)]
     number, table = schema_number(schema), key_table(schema)
     if not fits(e["schema"], "int") or e["schema"] != number:
         return ["schema isn't %d" % number]
@@ -82,12 +106,15 @@ def event_problems(e, version=None, schema=SCHEMA):
         return ["unknown type %r" % (e["type"],)]
     keys = table[e["type"]]
     added = ADDED_IN.get(e["type"], {})
-    older = [k for k, v in added.items() if version is not None and version < v]
+    # Only schema 1 spans releases from before a key was added.
+    older = [k for k, v in added.items() if number == 1 and version is not None and version < v]
     if list(e)[2:] not in ([k for k, _ in keys], [k for k, _ in keys if k not in older]):
         return ["keys %s, want %s" % (list(e)[2:], [k for k, _ in keys])]
     out = ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if k in e and not fits(e[k], t)]
     if not out and e["type"] == "ap" and "width" in e:
         out = ap_value_problems(e)
+    if not out and e["type"] == "channel" and "penalty_reason" in e:
+        out = channel_value_problems(e)
     return out
 
 
@@ -187,22 +214,63 @@ def capture_problems(events, current=SCHEMA):
     return stream_problems(events, schema)
 
 
-def load_all():
+def rebuild_problems(events, constants=None):
+    """Channel scores that the loads, penalty and two constants don't give within 0.1.
+
+    constants is a start event's overlap_factor and half_load, by default the capture's own start.
+    None when there is neither, or no channel line carries the loads.
+    """
+    start = events[0] if events and type_of(events[0]) == "start" else None
+    start = constants if constants is not None else start
+    if start is None or "overlap_factor" not in start or not any(
+            type_of(e) == "channel" and "same_load" in e for e in events):
+        return None
+    out = []
+    for n, e in enumerate(events, 1):
+        if type_of(e) != "channel":
+            continue
+        if type(e["score"]) not in (int, float) or not math.isfinite(e["score"]):
+            out.append("line %d: score %r isn't a finite number" % (n, e["score"]))
+            continue
+        load = e["same_load"] + e["cover_load"] + start["overlap_factor"] * e["overlap_load"]
+        want = max(0.0, 100 / (1 + load / start["half_load"]) - e["penalty"])
+        if abs(e["score"] - want) > 0.1:
+            out.append("line %d: score %r, the loads give %.2f" % (n, e["score"], want))
+    return out
+
+
+def parse_capture(name, lines):
+    """A capture's events, parsed strictly: a bad line raises with its file and line."""
+    events = []
+    for n, line in enumerate(lines, 1):
+        try:
+            event = parse_line(line)
+        except ValueError as e:
+            raise ValueError("%s:%d: %s" % (name, n, e)) from None
+        bad = non_finite(event) if isinstance(event, dict) else []
+        if bad:
+            raise ValueError("%s:%d: %s isn't a finite number" % (name, n, ", ".join(bad)))
+        events.append(event)
+    return events
+
+
+def load_all(paths=CAPTURES):
     events = {}
-    for path in CAPTURES:
+    for path in paths:
         with open(path, encoding="utf-8") as f:
-            events[os.path.basename(path)] = [json.loads(line) for line in f]
+            events[os.path.basename(path)] = parse_capture(os.path.basename(path), f)
     return events
 
 
 EVENTS = load_all()
 
 
-def made_up_2(schema):
-    """An in-memory schema 2: every event's schema const raised, a key added at the end."""
+def made_up_next(schema):
+    """An in-memory next schema: every event's schema const raised, a key added at the end."""
     out = copy.deepcopy(schema)
+    number = schema_number(schema) + 1
     for e in out["$defs"].values():
-        e["properties"]["schema"] = {"const": 2}
+        e["properties"]["schema"] = {"const": number}
     out["$defs"]["dropped"]["properties"]["extra"] = {"type": "integer"}
     out["$defs"]["dropped"]["required"].append("extra")
     return out
@@ -210,7 +278,8 @@ def made_up_2(schema):
 
 DEFAULTS = {
     "start": {"version": "1", "iface": "bcm0", "country": "CA", "radio_country": "CA",
-              "period_ms": 10000, "wake_tolerance_ns": 0},
+              "period_ms": 10000, "wake_tolerance_ns": 0, "score_model": 2,
+              "overlap_factor": 1.5, "half_load": 1.4},
     "scan": {"cycle": 1, "mono_ms": 1, "scan_ms": 1, "ap_count": 1, "truncated": False},
     "ap": {"cycle": 1, "bssid": "02:00:00:00:00:10", "ssid": "net-01", "freq": 2412, "ch": 1,
            "band": "2.4", "dbm": -40, "own": True, "same_radio": True, "same_router": True,
@@ -218,8 +287,10 @@ DEFAULTS = {
     "link": {"cycle": 1, "connected": True, "wpa_state": "COMPLETED", "bssid": "02:00:00:00:00:10",
              "ssid": "net-01", "freq": 2412, "rssi": None, "linkspeed": None},
     "channel": {"cycle": 1, "ch": 1, "freq": 2412, "band": "2.4", "aps": 0, "avg_dbm": None,
-                "max_dbm": None, "score": 90.0},
-    "analysis": {"cycle": 1, "best_24_ch": 1, "best_24_score": 90.0, "best_5_ch": None,
+                "max_dbm": None, "score": 100.0, "penalty": 0.0, "penalty_reason": None,
+                "same_radios": 0, "cover_radios": 0, "overlap_radios": 0, "same_load": 0.0,
+                "cover_load": 0.0, "overlap_load": 0.0},
+    "analysis": {"cycle": 1, "best_24_ch": 1, "best_24_score": 100.0, "best_5_ch": None,
                  "best_5_score": None, "excluded_bssid": "02:00:00:00:00:10", "excluded_aps": 1},
     "scan_failed": {"cycle": 1, "reason": "SCAN request failed"},
     "overrun": {"skipped": 1, "total": 1},
@@ -231,7 +302,17 @@ CYCLE = [("scan", {}), ("ap", {}), ("link", {}), ("channel", {}), ("analysis", {
 
 def stream(*specs):
     """Events from (type, {key: value}) pairs, over valid defaults."""
-    return [dict({"schema": 1, "type": t}, **dict(DEFAULTS[t], **kv)) for t, kv in specs]
+    return [dict({"schema": 2, "type": t}, **dict(DEFAULTS[t], **kv)) for t, kv in specs]
+
+
+SCHEMA_1 = load_number(1)
+
+
+def stream_1(*specs):
+    """stream() as schema 1 lines: number 1 and only schema 1's keys."""
+    keys = key_table(SCHEMA_1)
+    return [{k: v for k, v in dict(e, schema=1).items()
+             if k in ("schema", "type") or k in dict(keys[e["type"]])} for e in stream(*specs)]
 
 
 class JsonlContractTest(unittest.TestCase):
@@ -240,22 +321,130 @@ class JsonlContractTest(unittest.TestCase):
             self.assertEqual(capture_problems(events), [], name)
 
     def test_capture_checked_against_its_own_schema(self):
-        current = made_up_2(SCHEMA)
-        self.assertEqual(capture_problems(EVENTS["basic-cycle.jsonl"], current), [])
-        for name, events in EVENTS.items():
-            self.assertEqual(capture_problems(events, current), [], name)
-        events = EVENTS["basic-cycle.jsonl"]
-        problems = capture_problems([dict(e, schema=7) for e in events], current)
+        events = EVENTS["pi-capture.jsonl"]
+        self.assertEqual({e["schema"] for e in events}, {schema_number(SCHEMA) - 1})
+        self.assertEqual(capture_problems(events), [])
+        problems = capture_problems([dict(e, schema=7) for e in events])
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("no schema 7", problems[0])
-        problems = capture_problems([dict(e, schema=2) if n % 2 else e
-                                     for n, e in enumerate(events)], current)
+        problems = capture_problems([dict(e, schema=schema_number(SCHEMA)) if n % 2 else e
+                                     for n, e in enumerate(events)])
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("more than one schema", problems[0])
         first = next(n for n, e in enumerate(events) if e["type"] == "ap")
         problems = capture_problems(events[:first] + [dict(events[first], dbm="x")]
-                                    + events[first + 1:], current)
+                                    + events[first + 1:])
         self.assertTrue(any("dbm='x'" in p for p in problems), problems)
+
+    def test_scores_rebuild(self):
+        # One build writes all the goldens, so one without a start takes model-cycle's constants.
+        model = EVENTS["model-cycle.jsonl"][0]
+        self.assertTrue(type_of(model) == "start" and "overlap_factor" in model,
+                        "model-cycle.jsonl has no start with the constants")
+        rebuilt = {}
+        for name, events in EVENTS.items():
+            own = events[0] if type_of(events[0]) == "start" else None
+            problems = rebuild_problems(events, None if own else model)
+            if problems is not None:
+                rebuilt[name] = problems
+        self.assertIsNone(rebuild_problems(EVENTS["pi-capture.jsonl"], model))
+        self.assertEqual(sorted(rebuilt), ["basic-cycle.jsonl", "edge-cycle.jsonl",
+                                           "escaped-cycle.jsonl", "model-cycle.jsonl"])
+        for name, problems in rebuilt.items():
+            self.assertEqual(problems, [], name)
+        # An empty channel at 100.0: a load of 0.01 takes it to about 99.3.
+        events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
+        empty = next(e for e in events if type_of(e) == "channel" and e["ch"] == 149)
+        self.assertEqual(empty["score"], 100.0)
+        empty["same_load"] += 0.01
+        self.assertEqual(len(rebuild_problems(events)), 1)
+
+    def test_rebuild_tolerance(self):
+        def problems(ch, score):
+            events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
+            e = next(e for e in events if type_of(e) == "channel" and e["ch"] == ch)
+            e["score"] = score(e["score"])
+            return rebuild_problems(events)
+
+        # Channel 149 rebuilds to 100.0, channel 44 to about 40.58.
+        for score in (100.0, 99.95):
+            self.assertEqual(problems(149, lambda _: score), [], score)
+        self.assertEqual(len(problems(149, lambda _: 99.8)), 1)
+        self.assertEqual(len(problems(44, lambda s: s + 0.2)), 1)
+
+    def test_rebuild_uses_the_constants_given(self):
+        start = copy.deepcopy(EVENTS["model-cycle.jsonl"][0])
+        ch44 = copy.deepcopy(next(e for e in EVENTS["model-cycle.jsonl"]
+                                  if type_of(e) == "channel" and e["ch"] == 44))
+        # 100 / (1 + (0.5 + 0.8 + 2 * 0.5) / 1) is 30.3, and 40.6 under 1.5 and 1.4.
+        other = dict(start, overlap_factor=2.0, half_load=1.0)
+        events = [other, dict(ch44, score=30.3)]
+        self.assertEqual(rebuild_problems(events), [])
+        self.assertEqual(len(rebuild_problems(events, start)), 1)
+
+    def test_rebuild_floors_at_zero(self):
+        start = EVENTS["model-cycle.jsonl"][0]
+        floored = dict(DEFAULTS["channel"], schema=2, type="channel", same_load=20.0, penalty=15.0,
+                       penalty_reason="not_1_6_11")
+        self.assertEqual(rebuild_problems([start, dict(floored, score=0.0)]), [])
+        self.assertEqual(len(rebuild_problems([start, dict(floored, score=0.5)])), 1)
+
+    def test_rebuild_rejects_nan(self):
+        events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
+        next(e for e in events if type_of(e) == "channel" and e["ch"] == 149)["score"] = \
+            float("nan")
+        problems = rebuild_problems(events)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("finite", problems[0])
+
+    def test_non_finite_numbers_rejected(self):
+        with open(os.path.join(ROOT, "tests", "fixtures", "jsonl", "model-cycle.jsonl"),
+                  encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        n = next(i for i, line in enumerate(lines) if '"ch":44,"freq"' in line
+                 and '"type":"channel"' in line)
+        lines[n] = lines[n].replace('"same_load":0.5000', '"same_load":1e400') \
+            .replace('"score":40.6', '"score":0.0')
+        with self.assertRaises(ValueError) as cm:
+            parse_capture("model-cycle.jsonl", lines)
+        self.assertIn("model-cycle.jsonl:%d: same_load isn't a finite number" % (n + 1),
+                      str(cm.exception))
+        for key in ("same_load", "overlap_load", "penalty"):
+            with self.subTest(key):
+                events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
+                e = next(e for e in events if type_of(e) == "channel" and e["ch"] == 44)
+                e[key] = float("inf")
+                if key == "same_load":
+                    e["score"] = 0.0
+                problems = capture_problems(events)
+                self.assertEqual(problems, ["line %d: %s=inf isn't a finite number"
+                                            % (n + 1, key)], problems)
+
+    def test_load_all_rejects_non_finite(self):
+        for text, what in (('{"schema":2,"type":"dropped","count":NaN}', "NaN is not JSON"),
+                           ('{"schema":2,"type":"dropped","count":1e400}',
+                            "count isn't a finite number")):
+            with self.subTest(what), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "bad.jsonl")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write('{"schema":2,"type":"dropped","count":1}\n' + text + "\n")
+                with self.assertRaises(ValueError) as cm:
+                    load_all([path])
+                self.assertIn("bad.jsonl:2: " + what, str(cm.exception))
+
+    def test_schema_2_capture_needs_added_keys(self):
+        events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
+        self.assertEqual(events[0]["version"], "0.0.0")
+        ap = next(e for e in events if type_of(e) == "ap")
+        for k in ADDED_IN["ap"]:
+            del ap[k]
+        self.assertTrue(any("keys" in p for p in capture_problems(events)))
+
+    def test_loader_rejects_nan(self):
+        with self.assertRaises(ValueError) as cm:
+            parse_capture("x.jsonl", ['{"schema":2,"type":"dropped","count":1}',
+                                      '{"schema":2,"type":"dropped","count":NaN}'])
+        self.assertIn("x.jsonl:2: NaN is not JSON", str(cm.exception))
 
     def test_pi_captures_have_cycles(self):
         pis = {name: ev for name, ev in EVENTS.items() if name.startswith("pi-")}
@@ -294,6 +483,7 @@ class CheckerTest(unittest.TestCase):
                                           ("shutdown", {})]
         self.assertEqual(stream_problems(stream(*good)), [])
         self.assertEqual(stream_problems(stream(*good[:-1], ("dropped", {}))), [])
+        self.assertEqual(rebuild_problems(stream(*good)), [])
 
     def test_band_values(self):
         self.assertBroken([CYCLE[0], ("ap", {"band": "6"})] + CYCLE[2:], "isn't band")
@@ -349,32 +539,32 @@ class CheckerTest(unittest.TestCase):
     def test_overrun_placement(self):
         self.assertBroken([("overrun", {}), ("channel", {})], "overrun not followed")
 
-    def without_added(self, *specs):
-        events = stream(*specs)
+    def without_added(self, events, keys=tuple(ADDED_IN["ap"])):
         for e in events:
             if e["type"] == "ap":
-                for k in ADDED_IN["ap"]:
+                for k in keys:
                     del e[k]
         return events
 
     def test_older_stream_may_omit_added_keys(self):
         for version in ("1.0.1", "2.0.0", "2.0.1"):
-            events = self.without_added(("start", {"version": version}), *CYCLE)
-            self.assertEqual(stream_problems(events), [], version)
-        self.assertEqual(stream_problems(stream(("start", {"version": "2.0.0"}), *CYCLE)), [])
+            events = self.without_added(stream_1(("start", {"version": version}), *CYCLE))
+            self.assertEqual(stream_problems(events, SCHEMA_1), [], version)
+        self.assertEqual(stream_problems(stream_1(("start", {"version": "2.0.0"}), *CYCLE),
+                                         SCHEMA_1), [])
 
     def test_older_stream_with_some_added_keys_fails(self):
-        events = stream(("start", {"version": "2.0.0"}), *CYCLE)
-        for e in events:
-            if e["type"] == "ap":
-                for k in ("center", "stations", "utilization"):
-                    del e[k]
-        self.assertTrue(any("keys" in p for p in stream_problems(events)))
+        events = self.without_added(stream_1(("start", {"version": "2.0.0"}), *CYCLE),
+                                    ("center", "stations", "utilization"))
+        self.assertTrue(any("keys" in p for p in stream_problems(events, SCHEMA_1)))
 
     def test_current_stream_needs_added_keys(self):
         for first in ([("start", {"version": "2.1.0"})], [("start", {"version": "2.1.1"})],
                       [("start", {"version": "2.10.0"})], []):
-            events = self.without_added(*first, *CYCLE)
+            events = self.without_added(stream_1(*first, *CYCLE))
+            self.assertTrue(any("keys" in p for p in stream_problems(events, SCHEMA_1)), first)
+        for first in ([("start", {"version": "2.0.0"})], [("start", {"version": "3.0.0"})], []):
+            events = self.without_added(stream(*first, *CYCLE))
             self.assertTrue(any("keys" in p for p in stream_problems(events)), first)
 
     def test_values_are_checked_in_versioned_streams(self):
@@ -444,13 +634,31 @@ class CheckerTest(unittest.TestCase):
         self.assertBroken([CYCLE[0], ("ap", {"stations": 1})] + CYCLE[2:], "stations and")
         self.assertBroken([CYCLE[0], ("ap", {"utilization": 1})] + CYCLE[2:], "stations and")
 
+    def test_penalty_reason_values(self):
+        self.assertBroken(CYCLE[:3] + [("channel", {"penalty_reason": "radar"})] + CYCLE[4:],
+                          "isn't dfs, not_1_6_11 or null")
+
+    def test_penalty_goes_with_its_reason(self):
+        for penalty, reason in ((5.0, None), (0.0, "dfs"), (15.0, "dfs"), (5.0, "not_1_6_11")):
+            self.assertBroken(CYCLE[:3] + [("channel", {"penalty": penalty,
+                                                        "penalty_reason": reason})] + CYCLE[4:],
+                              "doesn't go with")
+        for penalty, reason in ((0.0, None), (5.0, "dfs"), (15.0, "not_1_6_11")):
+            self.assertEqual(stream_problems(stream(*CYCLE[:3], ("channel", {
+                "penalty": penalty, "penalty_reason": reason}), *CYCLE[4:])), [], reason)
+
+    def test_radios_and_loads_not_negative(self):
+        for key in ("same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
+                    "overlap_load"):
+            self.assertBroken(CYCLE[:3] + [("channel", {key: -1})] + CYCLE[4:], key + " -1")
+
     def test_events_checked_alone(self):
         e = stream(("dropped", {}))[0]
-        for bad, what in (({"type": "dropped", "schema": 1, "count": 1}, "schema and type"),
-                          (dict(e, schema=2), "schema isn't 1"),
-                          (dict(e, schema=True), "schema isn't 1"),
+        for bad, what in (({"type": "dropped", "schema": 2, "count": 1}, "schema and type"),
+                          (dict(e, schema=3), "schema isn't 2"),
+                          (dict(e, schema=True), "schema isn't 2"),
                           (dict(e, type="new"), "unknown type"),
-                          ({"schema": 1, "type": "dropped", "n": 1}, "keys"),
+                          ({"schema": 2, "type": "dropped", "n": 1}, "keys"),
                           (dict(e, count="1"), "isn't int"),
                           (dict(e, count=True), "isn't int"),
                           (None, "schema and type"),
@@ -459,6 +667,14 @@ class CheckerTest(unittest.TestCase):
             problems = stream_problems([bad, e])
             self.assertTrue(any(what in p for p in problems), (bad, problems))
         self.assertEqual(stream_problems([dict(e, count=1)]), [])
+
+    def test_schema_number_must_be_an_int(self):
+        problems = stream_problems([dict(e, schema=2.0) for e in stream(*CYCLE)])
+        self.assertTrue(problems and all("schema isn't 2" in p for p in problems), problems)
+        events = list(EVENTS["pi-capture.jsonl"])
+        events[1] = dict(events[1], schema=True)
+        problems = capture_problems(events)
+        self.assertIn("line 2: schema isn't 1", problems)
 
 if __name__ == "__main__":
     unittest.main()

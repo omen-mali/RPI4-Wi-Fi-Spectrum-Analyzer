@@ -267,7 +267,7 @@ static int run_failing_at_shutdown(const char *flag, int err)
 
 static void test_sigint_stops_cleanly(void)
 {
-    static const char first[] = "{\"schema\":1,\"type\":\"start\",";
+    static const char first[] = "{\"schema\":2,\"type\":\"start\",";
 
     start("-j", OUT_PIPE);
     CHECK_EQ_INT(read_until(ANALYSIS), 0);
@@ -275,7 +275,7 @@ static void test_sigint_stops_cleanly(void)
     CHECK_EQ_INT(read_until(NULL), 0);
     CHECK_EQ_INT(finish(), 0);
     CHECK(strncmp(child.buf, first, sizeof(first) - 1) == 0);
-    CHECK(ends_with(child.buf, "{\"schema\":1,\"type\":\"shutdown\",\"exit_code\":0}\n"));
+    CHECK(ends_with(child.buf, "{\"schema\":2,\"type\":\"shutdown\",\"exit_code\":0}\n"));
 }
 
 static void test_closed_reader_is_a_clean_stop(void)

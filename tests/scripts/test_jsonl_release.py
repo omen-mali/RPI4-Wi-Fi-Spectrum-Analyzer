@@ -5,10 +5,10 @@ import os
 import subprocess
 import unittest
 
-from jsonl_schema import (all_required, compared, key_table, load, order_problems, pick_release,
-                          reader_problems, release_problems, required, schema_number, table_problems,
-                          tagged_keys)
-from test_jsonl_contract import ORDER, made_up_2
+from jsonl_schema import (all_required, compared, key_table, load, load_number, order_problems,
+                          pick_release, reader_problems, release_problems, required, schema_number,
+                          table_problems, tagged_keys)
+from test_jsonl_contract import ORDER, made_up_next
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CONTRACT_TEST = "tests/scripts/test_jsonl_contract.py"
@@ -37,8 +37,8 @@ def show(tag, path):
     raise RuntimeError("git show %s:%s: %s" % (tag, path, r.stderr.strip()))
 
 
-def changed(f):
-    s = copy.deepcopy(load())
+def changed(f, base=None):
+    s = copy.deepcopy(load() if base is None else base)
     f(s["$defs"])
     return s
 
@@ -86,7 +86,7 @@ class TaggedKeysTest(unittest.TestCase):
 
 class ReaderProblemsTest(unittest.TestCase):
     def dropped(self, **kv):
-        return dict({"schema": 1, "type": "dropped", "count": 1}, **kv)
+        return dict({"schema": 2, "type": "dropped", "count": 1}, **kv)
 
     def test_reader_problems(self):
         schema = load()
@@ -100,17 +100,19 @@ class ReaderProblemsTest(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("dropped.n:" if label == "unknown key" else "dropped.count:",
                               problems[0])
-        ap = {"schema": 1, "type": "ap", "cycle": 1, "freq": 2412, "bssid": "02:00:00:00:00:10",
+        ap = {"schema": 2, "type": "ap", "cycle": 1, "freq": 2412, "bssid": "02:00:00:00:00:10",
               "ssid": "net-01", "ch": 1, "band": "2.4", "dbm": -40, "own": True,
               "same_radio": True, "same_router": True}
         problems = reader_problems(ap, schema)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("order", problems[0])
-        self.assertEqual(len(reader_problems({"schema": 1, "type": "hello"}, schema)), 1)
+        self.assertEqual(len(reader_problems({"schema": 2, "type": "hello"}, schema)), 1)
         self.assertEqual(len(reader_problems([1], schema)), 1)
-        for bad in (True, 1.0, "1", 2):
-            with self.subTest(schema=bad):
-                problems = reader_problems(self.dropped(schema=bad), schema)
+        one = load_number(1)
+        for bad, against in ((True, schema), (2.0, schema), ("2", schema), (3, schema),
+                             (True, one)):
+            with self.subTest(schema=bad, against=schema_number(against)):
+                problems = reader_problems(self.dropped(schema=bad), against)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("dropped.schema:", problems[0])
 
@@ -123,7 +125,7 @@ class TableProblemsTest(unittest.TestCase):
     def test_unchanged_passes(self):
         self.assertEqual(table_problems(self.table, self.req, self.current), [])
         v2 = tagged_keys(show("v2.0.0", CONTRACT_TEST))
-        self.assertEqual(table_problems(v2, all_required(v2), self.current), [])
+        self.assertEqual(table_problems(v2, all_required(v2), load_number(1)), [])
 
     def test_breaks_caught(self):
         def future(required):
@@ -160,7 +162,7 @@ class TableProblemsTest(unittest.TestCase):
         }
         for where, f in cases.items():
             with self.subTest(where):
-                problems = table_problems(v2, all_required(v2), changed(f))
+                problems = table_problems(v2, all_required(v2), changed(f, load_number(1)))
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(where, problems[0])
 
@@ -176,7 +178,7 @@ class TableProblemsTest(unittest.TestCase):
     def test_compatible_additions_pass(self):
         def hello(d):
             d["hello"] = {"type": "object", "additionalProperties": True,
-                          "properties": {"schema": {"const": 1}, "type": {"const": "hello"}},
+                          "properties": {"schema": {"const": 2}, "type": {"const": "hello"}},
                           "required": ["schema", "type"]}
 
         for f in (lambda d: d["ap"]["properties"].update(future={"type": ["integer", "null"]}),
@@ -187,24 +189,25 @@ class TableProblemsTest(unittest.TestCase):
 class ReleaseProblemsTest(unittest.TestCase):
     def test_schema_number_changes(self):
         current = load()
-        raised = made_up_2(current)
-        skip, problems = release_problems("v2.0.0", None, key_table(current), {}, raised, ORDER)
+        skip, problems = release_problems("v2.0.0", None, key_table(load_number(1)), {}, current,
+                                          ORDER)
         self.assertIn("raised from 1 to 2", skip)
         self.assertEqual(problems, [])
-        skip, problems = release_problems("v3.0.0", raised, None, {}, current, ORDER)
+        raised = made_up_next(current)
+        skip, problems = release_problems("v4.0.0", raised, None, {}, current, ORDER)
         self.assertIsNone(skip)
-        self.assertTrue(any("lowered from 2 to 1" in p for p in problems), problems)
+        self.assertTrue(any("lowered from 3 to 2" in p for p in problems), problems)
 
     def test_release_check_ignores_older_captures(self):
-        current = load()
-        two = made_up_2(current)
-        old = ['{"schema":1,"type":"dropped","count":1,"n":2}']
-        new = ['{"schema":2,"type":"dropped","count":1,"extra":1}']
-        self.assertEqual(release_problems("v3.0.0", two, None, {"old.jsonl": old, "new.jsonl": new},
-                                          two, ORDER), (None, []))
-        bad = ['{"schema":2,"type":"dropped","count":1}']
-        skip, problems = release_problems("v3.0.0", two, None, {"old.jsonl": old, "new.jsonl": bad},
-                                          two, ORDER)
+        now = schema_number(load())
+        nxt = made_up_next(load())
+        old = ['{"schema":%d,"type":"dropped","count":1,"n":2}' % now]
+        new = ['{"schema":%d,"type":"dropped","count":1,"extra":1}' % (now + 1)]
+        self.assertEqual(release_problems("v9.0.0", nxt, None, {"old.jsonl": old, "new.jsonl": new},
+                                          nxt, ORDER), (None, []))
+        bad = ['{"schema":%d,"type":"dropped","count":1}' % (now + 1)]
+        skip, problems = release_problems("v9.0.0", nxt, None, {"old.jsonl": old, "new.jsonl": bad},
+                                          nxt, ORDER)
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].startswith("new.jsonl:1: "), problems)
 
@@ -223,11 +226,11 @@ class ReleaseProblemsTest(unittest.TestCase):
     def test_captures_read(self):
         current = load()
         for label, line, what in (
-                ("unknown key", '{"schema":1,"type":"dropped","count":1,"n":2}', "dropped.n:"),
-                ("NaN", '{"schema":1,"type":"dropped","count":NaN}', "NaN is not JSON"),
-                ("duplicate key", '{"schema":1,"type":"dropped","count":1,"count":2}',
+                ("unknown key", '{"schema":2,"type":"dropped","count":1,"n":2}', "dropped.n:"),
+                ("NaN", '{"schema":2,"type":"dropped","count":NaN}', "NaN is not JSON"),
+                ("duplicate key", '{"schema":2,"type":"dropped","count":1,"count":2}',
                  "duplicate key"),
-                ("type not a string", '{"schema":1,"type":[],"cycle":1}', "unknown event type")):
+                ("type not a string", '{"schema":2,"type":[],"cycle":1}', "unknown event type")):
             with self.subTest(label):
                 skip, problems = release_problems("v9.0.0", current, None, {"x.jsonl": [line]},
                                                   current, ORDER)
@@ -238,17 +241,17 @@ class ReleaseProblemsTest(unittest.TestCase):
 
     def test_null_line_reported(self):
         current = load()
-        lines = ['{"schema":1,"type":"dropped","count":1}', "null"]
+        lines = ['{"schema":2,"type":"dropped","count":1}', "null"]
         skip, problems = release_problems("v9.0.0", current, None, {"x.jsonl": lines}, current,
                                           ORDER)
         self.assertEqual(problems, ["x.jsonl:2: not an object: None"])
 
     def test_cycle_order_reported(self):
-        lines = ['{"schema":1,"type":"scan","cycle":1,"mono_ms":1,"scan_ms":1,"ap_count":0,'
+        lines = ['{"schema":2,"type":"scan","cycle":1,"mono_ms":1,"scan_ms":1,"ap_count":0,'
                  '"truncated":false}', "not json",
-                 '{"schema":1,"type":"analysis","cycle":1,"best_24_ch":null,"best_24_score":null,'
+                 '{"schema":2,"type":"analysis","cycle":1,"best_24_ch":null,"best_24_score":null,'
                  '"best_5_ch":null,"best_5_score":null,"excluded_bssid":null,"excluded_aps":0}',
-                 '{"schema":1,"type":"link","cycle":1,"connected":false,"wpa_state":"",'
+                 '{"schema":2,"type":"link","cycle":1,"connected":false,"wpa_state":"",'
                  '"bssid":null,"ssid":null,"freq":null,"rssi":null,"linkspeed":null}']
         current = load()
         skip, problems = release_problems("v9.0.0", current, None, {"x.jsonl": lines}, current,
@@ -258,18 +261,18 @@ class ReleaseProblemsTest(unittest.TestCase):
         self.assertIn("x.jsonl:4: link after analysis", problems[1])
 
     def test_captures_without_baseline_fail(self):
-        line = '{"schema":1,"type":"dropped","count":1}'
+        line = '{"schema":2,"type":"dropped","count":1}'
         self.assertEqual(release_problems("v9.0.0", None, None, {"x.jsonl": [line]}, load(), ORDER),
                          (None, ["v9.0.0 has no schema or key table to compare with"]))
 
     def test_table_break_reported(self):
-        current = load()
         with_gone = changed(lambda d: (d["dropped"]["properties"].update(gone={"type": "integer"}),
                                        d["dropped"]["required"].append("gone")))
         v2 = tagged_keys(show("v2.0.0", CONTRACT_TEST))
         v2_with_gone = {**v2, "dropped": v2["dropped"] + [("gone", "int")]}
-        for label, tag_schema, tag_keys in (("schema", with_gone, None),
-                                            ("key table", None, v2_with_gone)):
+        for label, tag_schema, tag_keys, current in (
+                ("schema", with_gone, None, load()),
+                ("key table", None, v2_with_gone, load_number(1))):
             with self.subTest(label):
                 self.assertEqual(release_problems("v9.0.0", tag_schema, tag_keys, {}, current,
                                                   ORDER), (None, ["dropped.gone: removed"]))
@@ -277,10 +280,10 @@ class ReleaseProblemsTest(unittest.TestCase):
 
 class OrderProblemsTest(unittest.TestCase):
     def ev(self, t, cycle=1):
-        return {"schema": 1, "type": t, "cycle": cycle}
+        return {"schema": 2, "type": t, "cycle": cycle}
 
     def test_order_problems(self):
-        good = [self.ev("scan"), self.ev("ap"), self.ev("link"), {"schema": 1, "type": "dropped",
+        good = [self.ev("scan"), self.ev("ap"), self.ev("link"), {"schema": 2, "type": "dropped",
                 "count": 1}, self.ev("channel"), self.ev("analysis"), self.ev("scan", 2)]
         self.assertEqual(order_problems({"x.jsonl": good}, ORDER), [])
         bad = [self.ev("scan"), self.ev("link"), self.ev("ap"), self.ev("analysis")]

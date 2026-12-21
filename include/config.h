@@ -146,8 +146,6 @@ typedef struct {
 
     uint8_t best_channel_2_4ghz;  /**< 0: no candidate */
     uint8_t best_channel_5ghz;    /**< 0: no candidate */
-    float   best_score_2_4ghz;
-    float   best_score_5ghz;
     int32_t best_tenths_2_4ghz;
     int32_t best_tenths_5ghz;
 } analysis_result_t;
@@ -253,6 +251,6 @@ typedef enum {
 #define LOGGER_WRITER_PRIORITY  11
 
 /** Schema number carried by every -j event (docs/JSON-OUTPUT.md). */
-#define EVENTS_SCHEMA           1
+#define EVENTS_SCHEMA           2
 
 #endif /* WIFI_SPECTRUM_CONFIG_H */

@@ -108,19 +108,18 @@ static int is_non_dfs_5ghz(uint8_t channel)
 /** Sets the penalty and its reason. @return The penalty in tenths. */
 static int32_t set_penalty(channel_metric_t *m)
 {
+    penalty_reason_t reason = PENALTY_NONE;
+    int32_t          tenths;
+
     if (m->band == BAND_2_4_GHZ && !is_non_overlapping_24ghz(m->channel_number)) {
-        m->penalty_reason = PENALTY_NOT_1_6_11;
-        m->penalty        = SCORE_PENALTY_NOT_1_6_11;
-        return SCORE_PENALTY_NOT_1_6_11_TENTHS;
+        reason = PENALTY_NOT_1_6_11;
+    } else if (m->band == BAND_5_GHZ && !is_non_dfs_5ghz(m->channel_number)) {
+        reason = PENALTY_DFS;
     }
-    if (m->band == BAND_5_GHZ && !is_non_dfs_5ghz(m->channel_number)) {
-        m->penalty_reason = PENALTY_DFS;
-        m->penalty        = SCORE_PENALTY_DFS;
-        return SCORE_PENALTY_DFS_TENTHS;
-    }
-    m->penalty_reason = PENALTY_NONE;
-    m->penalty        = 0.0f;
-    return 0;
+    tenths            = score_penalty_tenths(reason);
+    m->penalty_reason = (uint8_t)reason;
+    m->penalty        = (float)tenths / 10.0f;
+    return tenths;
 }
 
 static void score_channel(channel_metric_t *m, const score_radio_t *radios, size_t count)
@@ -153,12 +152,11 @@ static void score_channel(channel_metric_t *m, const score_radio_t *radios, size
 }
 
 /** Ranked by tenths, so two channels that print the same tie, and the lower one wins. */
-static void pick_best(const channel_metric_t *m, uint8_t *channel, int32_t *tenths, float *score)
+static void pick_best(const channel_metric_t *m, uint8_t *channel, int32_t *tenths)
 {
     if (*channel == 0 || m->score_tenths > *tenths) {
         *channel = m->channel_number;
         *tenths  = m->score_tenths;
-        *score   = m->score;
     }
 }
 
@@ -168,11 +166,9 @@ static void find_best_channels(analysis_result_t *result)
         const channel_metric_t *m = &result->channels[i];
 
         if (m->band == BAND_2_4_GHZ) {
-            pick_best(m, &result->best_channel_2_4ghz, &result->best_tenths_2_4ghz,
-                      &result->best_score_2_4ghz);
+            pick_best(m, &result->best_channel_2_4ghz, &result->best_tenths_2_4ghz);
         } else if (m->band == BAND_5_GHZ) {
-            pick_best(m, &result->best_channel_5ghz, &result->best_tenths_5ghz,
-                      &result->best_score_5ghz);
+            pick_best(m, &result->best_channel_5ghz, &result->best_tenths_5ghz);
         }
     }
 }

@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define SCORE_MODEL            2  /* -j start's score_model */
 #define SCORE_WEIGHT_FLOOR_DBM (-90)
 #define SCORE_SPAN             30 /* weight full (-60 dBm) minus the floor */
 #define SCORE_ADJACENT_LOSS_DB 35
@@ -20,6 +21,7 @@
 #define SCORE_OVERLAP_DEN      2
 #define SCORE_HALF_LOAD_NUM    7
 #define SCORE_HALF_LOAD_DEN    5
+#define SCORE_OVERLAP_FACTOR   ((double)SCORE_OVERLAP_NUM / SCORE_OVERLAP_DEN)
 #define SCORE_HALF_LOAD        ((double)SCORE_HALF_LOAD_NUM / SCORE_HALF_LOAD_DEN)
 #define SCORE_PENALTY_DFS_TENTHS      50
 #define SCORE_PENALTY_NOT_1_6_11_TENTHS 150
@@ -71,6 +73,9 @@ score_group_t score_radio_on_channel(const score_radio_t *r, uint16_t cand_freq_
  *         load = (2 * (same + cover) + 3 * overlap) / (2 * SCORE_SPAN).
  */
 float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float penalty);
+
+/** @return The penalty for @p reason in tenths: 0 for PENALTY_NONE and outside the enum. */
+int32_t score_penalty_tenths(penalty_reason_t reason);
 
 /**
  * @brief score_from_loads() in whole tenths, rounded half up, from integers only.

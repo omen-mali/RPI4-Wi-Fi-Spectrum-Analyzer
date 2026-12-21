@@ -9,13 +9,14 @@ sudo ~/bin/wifi-analyzer -j 2>analyzer.log | your-reader
 ```
 
 Examples: [`tests/fixtures/jsonl/`](../tests/fixtures/jsonl/).
-Schema: [`jsonl.schema.json`](jsonl.schema.json).
+Schema: [`jsonl.schema.json`](jsonl.schema.json) for schema 2, and
+[`jsonl.schema-1.json`](jsonl.schema-1.json) for schema 1, as in 2.x.
 
 ## Guarantees
 
 - Each line is one complete, compact JSON object. One that wouldn't fit is dropped and counted, never
   truncated. Only a write error can cut a line short, and then it's the last one.
-- Every object starts with `"schema":1,"type":"<type>"`, and its keys follow in the order listed
+- Every object starts with `"schema":2,"type":"<type>"`, and its keys follow in the order listed
   below.
 - `start` is the first line and `shutdown` the last. A startup that fails can give a `shutdown`
   without a `start`. `shutdown` is missing when the process was killed or the output failed, and when
@@ -46,11 +47,11 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json).
 
 | type | keys |
 | --- | --- |
-| `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns` |
+| `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns`, `score_model` (2), `overlap_factor` (number: what `overlap_load` is multiplied by in a channel's load), `half_load` (number: the load that halves a score before its penalty) |
 | `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of the analyzer's 4096-byte buffer, so the AP list is probably cut short) |
 | `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on its radio, such as a guest network), `same_router` (bool: `same_radio`, or the router's radio on the other band), `width`∅ (MHz: 20, 40, 80 or 160), `center`∅ (MHz), `stations`∅ (associated stations), `utilization`∅ (percent: how busy the AP hears its main channel, not a measure of its own traffic). With `ch` 0 the frequency isn't a channel centre the analyzer knows, the entry counts toward no channel, and `band` only says which side of 5000 MHz it's on |
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading |
-| `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better) |
+| `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better), `penalty` (one decimal: 5 on a DFS channel, 15 on a 2.4 GHz channel other than 1, 6 and 11, else 0), `penalty_reason`∅ (`"dfs"` or `"not_1_6_11"`, null when `penalty` is 0), `same_radios` (radios whose main channel this is), `cover_radios` (wide radios that cover the channel in step with it, so they take turns), `overlap_radios` (radios that reach it otherwise and don't take turns), `same_load`, `cover_load`, `overlap_load` (number, four decimals: each group's radios' weights summed, a weight going from 0 at -90 dBm to 1 at -60 dBm on the channel) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (the number of `ap` lines with `same_router: true`) |
 | `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`) |
 | `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
@@ -59,7 +60,9 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json).
 
 Numbers without a type above are integers. `channel` lists only the channels the regulatory
 domain allows. `aps` and `score` leave out every `same_router` AP, so the scores rate each channel
-for the connected router's radio in that band, given its neighbours.
+for the connected router's radio in that band, given its neighbours. The three radio counts leave
+out a radio that adds no load: one whose level on the channel, after its losses, is -90 dBm or
+weaker.
 
 `width` and `center` are null together, when the AP's elements give none. `stations` and
 `utilization` come from the AP's BSS Load element, which many APs don't send, and are null together
@@ -69,7 +72,12 @@ null means unknown, not that the AP advertises none. The analyzer asks only with
 most one request per AP), and with `-J` stops when its output fails. The scores use `width` and
 `center`, per radio: APs on one frequency in one BSSID block count as one radio, which takes the
 width of its strongest AP that has one, and 20 MHz when none has. `stations` and `utilization` are
-not used. Streams from releases before 2.1.0 are schema 1 too and don't have the four keys at all.
+not used. Schema 1 streams from releases before 2.1.0 don't have the four keys at all.
+
+A `channel` line's score can be rebuilt from its loads and the `start` line's constants:
+`load = same_load + cover_load + overlap_factor * overlap_load`, then
+`score = max(0, 100 / (1 + load / half_load) - penalty)`. The loads are rounded, so the result is
+within 0.1 of `score`.
 
 `same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
 block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block
@@ -96,7 +104,7 @@ through `scripts/anonymize.py jsonl` before committing them.
 ## Changes
 
 The format follows the README's [Versioning](../README.md#versioning) rules. Adding a key at the
-end of an event, or a new event type, keeps `schema` 1 and is a minor change, so consumers must
-ignore keys and types they don't know. Removing, renaming, reordering or retyping a key, removing
-or renaming an event type, changing the order of events in a cycle, or changing what a value
-means raises `schema` and is a major change.
+end of an event, or a new event type, keeps the `schema` number and is a minor change, so
+consumers must ignore keys and types they don't know. Removing, renaming, reordering or retyping a
+key, removing or renaming an event type, changing the order of events in a cycle, or changing what
+a value means raises `schema` and is a major change.

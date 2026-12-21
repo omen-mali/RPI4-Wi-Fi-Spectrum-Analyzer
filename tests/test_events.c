@@ -263,13 +263,47 @@ static void test_edge_cycle_matches_golden(void)
     result.channels[0].avg_signal_dbm = -48;
     result.channels[0].max_signal_dbm = -48;
     result.channels[0].score          = -12.3f;
+    result.channels[0].score_tenths   = -123;
     result.best_channel_2_4ghz = 6;
     result.best_score_2_4ghz   = -12.3f;
+    result.best_tenths_2_4ghz  = -123;
 
     const char *out = run_cycle(&scan, 0, &result);
     CHECK(strstr(out, "\"freq\":null,\"rssi\":null,\"linkspeed\":null}") != NULL);
     CHECK(strstr(out, "\"best_5_ch\":null,\"best_5_score\":null") != NULL);
     check_golden(out, "edge-cycle.jsonl");
+}
+
+static void test_scores_print_from_tenths(void)
+{
+    static const struct { int32_t tenths; const char *text; } cases[] = {
+        { 0, "0.0" }, { 5, "0.5" }, { -5, "-0.5" }, { -10, "-1.0" }, { 263, "26.3" },
+        { 1000, "100.0" },
+    };
+    static scan_buffer_t     scan;
+    static analysis_result_t result;
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char want[128];
+
+        memset(&scan, 0, sizeof(scan));
+        memset(&result, 0, sizeof(result));
+        result.channel_count = 1;
+        result.channels[0].channel_number = 36;
+        result.channels[0].freq_mhz       = 5180;
+        result.channels[0].band           = BAND_5_GHZ;
+        result.channels[0].score          = 99.0f;    /* not what is printed */
+        result.channels[0].score_tenths   = cases[i].tenths;
+        result.best_channel_5ghz = 36;
+        result.best_score_5ghz   = 99.0f;
+        result.best_tenths_5ghz  = cases[i].tenths;
+
+        const char *out = run_cycle(&scan, 0, &result);
+        snprintf(want, sizeof(want), "\"max_dbm\":null,\"score\":%s}", cases[i].text);
+        CHECK(strstr(out, want) != NULL);
+        snprintf(want, sizeof(want), "\"best_5_ch\":36,\"best_5_score\":%s,", cases[i].text);
+        CHECK(strstr(out, want) != NULL);
+    }
 }
 
 static void test_ap_ies_null_when_unknown(void)
@@ -469,6 +503,7 @@ int main(void)
     RUN(test_cycle_escaped_matches_golden);
     RUN(test_own_is_case_insensitive);
     RUN(test_edge_cycle_matches_golden);
+    RUN(test_scores_print_from_tenths);
     RUN(test_ap_ies_null_when_unknown);
     RUN(test_half_known_width_is_null);
     RUN(test_width_without_load);

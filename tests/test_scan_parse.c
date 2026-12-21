@@ -117,6 +117,17 @@ static void test_freq_lookup(void)
     }
 }
 
+/* The analyzer gives a tie to the lower channel by scoring in table order. */
+static void test_channel_tables_ascend(void)
+{
+    for (size_t i = 1; i < channel_table_24_count; i++) {
+        CHECK(channel_table_24[i].channel_number > channel_table_24[i - 1].channel_number);
+    }
+    for (size_t i = 1; i < channel_table_5_count; i++) {
+        CHECK(channel_table_5[i].channel_number > channel_table_5[i - 1].channel_number);
+    }
+}
+
 /** Lines of @p log that contain @p needle (and @p level, if not NULL). */
 static size_t count_lines(const char *log, const char *needle, const char *level)
 {
@@ -528,6 +539,7 @@ int main(void)
     RUN(test_parse_malformed);
     RUN(test_parse_unknown_freq);
     RUN(test_freq_lookup);
+    RUN(test_channel_tables_ascend);
     RUN(test_parse_warns_once_per_unknown_row);
     RUN(test_parse_truncated_4096);
     RUN(test_parse_escaped_and_long_ssid);

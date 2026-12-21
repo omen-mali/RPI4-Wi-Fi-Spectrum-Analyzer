@@ -18,9 +18,13 @@
 #define SCORE_ADJACENT_LOSS_DB 35
 #define SCORE_OVERLAP_NUM      3
 #define SCORE_OVERLAP_DEN      2
-#define SCORE_HALF_LOAD        1.4
-#define SCORE_PENALTY_DFS      5.0f
-#define SCORE_PENALTY_OFF_GRID 15.0f
+#define SCORE_HALF_LOAD_NUM    7
+#define SCORE_HALF_LOAD_DEN    5
+#define SCORE_HALF_LOAD        ((double)SCORE_HALF_LOAD_NUM / SCORE_HALF_LOAD_DEN)
+#define SCORE_PENALTY_DFS_TENTHS      50
+#define SCORE_PENALTY_NOT_1_6_11_TENTHS 150
+#define SCORE_PENALTY_DFS      ((float)SCORE_PENALTY_DFS_TENTHS / 10.0f)
+#define SCORE_PENALTY_NOT_1_6_11 ((float)SCORE_PENALTY_NOT_1_6_11_TENTHS / 10.0f)
 
 typedef enum {
     SCORE_NONE = 0,
@@ -67,6 +71,15 @@ score_group_t score_radio_on_channel(const score_radio_t *r, uint16_t cand_freq_
  *         load = (2 * (same + cover) + 3 * overlap) / (2 * SCORE_SPAN).
  */
 float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float penalty);
+
+/**
+ * @brief score_from_loads() in whole tenths, rounded half up, from integers only.
+ *
+ * A float score can miss a half-way value (1.05 is 1.0499999f), so rank and print this.
+ * @return At least 0.
+ */
+int32_t score_tenths_from_loads(uint32_t same, uint32_t cover, uint32_t overlap,
+                                int32_t penalty_tenths);
 
 /**
  * @brief One radio per frequency and BSSID block.

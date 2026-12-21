@@ -183,30 +183,36 @@ static void emit_link(const link_info_t *l, unsigned long long cycle)
          json_int(speed, sizeof(speed), signal, l->linkspeed_mbps));
 }
 
+/** A score in tenths as N.N. Formatting the float could round half-way values differently. */
+static const char *tenths_str(char *buf, size_t size, int32_t tenths)
+{
+    const uint32_t mag = tenths < 0 ? 0u - (uint32_t)tenths : (uint32_t)tenths;
+
+    snprintf(buf, size, "%s%u.%u", tenths < 0 ? "-" : "", (unsigned)(mag / 10u),
+             (unsigned)(mag % 10u));
+    return buf;
+}
+
 static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
 {
     for (size_t i = 0; i < r->channel_count; i++) {
         const channel_metric_t *m = &r->channels[i];
-        char avg[8], max[8];
+        char avg[8], max[8], score[16];
 
         emit("channel", ",\"cycle\":%llu,\"ch\":%u,\"freq\":%u,\"band\":\"%s\","
-             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%.1f}",
+             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s}",
              cycle, (unsigned)m->channel_number, (unsigned)m->freq_mhz,
              band_name(m->band, m->freq_mhz), (unsigned)m->ap_count,
              json_int(avg, sizeof(avg), m->ap_count > 0, m->avg_signal_dbm),
              json_int(max, sizeof(max), m->ap_count > 0, m->max_signal_dbm),
-             (double)m->score);
+             tenths_str(score, sizeof(score), m->score_tenths));
     }
 }
 
 /** A best score, or null for channel 0 (no candidate in the band). */
-static const char *best_score(char *buf, size_t size, uint8_t ch, float s)
+static const char *best_score(char *buf, size_t size, uint8_t ch, int32_t tenths)
 {
-    if (ch == 0) {
-        return "null";
-    }
-    snprintf(buf, size, "%.1f", (double)s);
-    return buf;
+    return ch == 0 ? "null" : tenths_str(buf, size, tenths);
 }
 
 static void emit_analysis(const scan_buffer_t *scan, const analysis_result_t *r,
@@ -219,9 +225,9 @@ static void emit_analysis(const scan_buffer_t *scan, const analysis_result_t *r,
          "\"excluded_aps\":%zu}",
          cycle,
          json_int(c24, sizeof(c24), r->best_channel_2_4ghz != 0, r->best_channel_2_4ghz),
-         best_score(s24, sizeof(s24), r->best_channel_2_4ghz, r->best_score_2_4ghz),
+         best_score(s24, sizeof(s24), r->best_channel_2_4ghz, r->best_tenths_2_4ghz),
          json_int(c5, sizeof(c5), r->best_channel_5ghz != 0, r->best_channel_5ghz),
-         best_score(s5, sizeof(s5), r->best_channel_5ghz, r->best_score_5ghz),
+         best_score(s5, sizeof(s5), r->best_channel_5ghz, r->best_tenths_5ghz),
          json_str(bs, scan->link.connected ? scan->link.bssid : NULL), excluded);
 }
 

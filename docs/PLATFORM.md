@@ -49,7 +49,7 @@ leaves out of `SIGNAL_POLL` in [JSON-OUTPUT.md](JSON-OUTPUT.md#events).
 ## Wi-Fi channels
 
 - 2.4 GHz channels 1-13 are centred at 2407 + 5 × n MHz, and channel 14, for Japan only, at 2484 MHz.
-  Neighbouring channels overlap (`compute_overlap_penalty()` in `channel_analyzer.c` says how far),
+  Neighbouring channels overlap (`score_edge_loss()` in `score_model.c` says how far),
   and only 1, 6 and 11 are clear of each other.
 - 5 GHz channels are centred at 5000 + 5 × n MHz and 20 MHz apart, so 20 MHz channels don't overlap.
   The ranges are UNII-1 (36-48), UNII-2 (52-64), UNII-2e (100-144) and UNII-3 (149-165). The

@@ -4,6 +4,7 @@
  */
 
 #include "channel_analyzer.h"
+#include "events.h"
 #include "log_capture.h"
 #include "regdomain.h"
 #include "scan_parse.h"
@@ -32,6 +33,23 @@ static void add_ap(scan_buffer_t *s, uint8_t ch, uint16_t freq, int8_t dbm,
     e->band       = band;
 }
 
+/** Append @p n APs, each its own radio. */
+static void add_aps(scan_buffer_t *s, int n, uint8_t ch, uint16_t freq, int8_t dbm,
+                    wifi_band_t band)
+{
+    for (int i = 0; i < n; i++) {
+        add_ap(s, ch, freq, dbm, band);
+    }
+}
+
+static void add_wide_ap(scan_buffer_t *s, uint8_t ch, uint16_t freq, int8_t dbm,
+                        uint16_t width, uint16_t center)
+{
+    add_ap(s, ch, freq, dbm, scan_freq_to_band(freq));
+    s->entries[s->count - 1].ies.width_mhz  = width;
+    s->entries[s->count - 1].ies.center_mhz = center;
+}
+
 /** Index of a channel in r->channels, or -1. */
 static int find_channel(const analysis_result_t *r, uint8_t ch)
 {
@@ -41,6 +59,27 @@ static int find_channel(const analysis_result_t *r, uint8_t ch)
         }
     }
     return -1;
+}
+
+/** Channel @p ch of @p r. A failed check and a zeroed metric if @p r lacks it. */
+static const channel_metric_t *metric(const analysis_result_t *r, uint8_t ch)
+{
+    static const channel_metric_t none;
+    int idx = find_channel(r, ch);
+
+    CHECK(idx >= 0);
+    return idx >= 0 ? &r->channels[idx] : &none;
+}
+
+/** The load as one numerator over 2 * SCORE_SPAN. */
+static long load_n(const channel_metric_t *m)
+{
+    return 2L * (long)(m->same_n + m->cover_n) + 3L * (long)m->overlap_n;
+}
+
+static void analyze_ca(const scan_buffer_t *s, analysis_result_t *r)
+{
+    channel_analyzer_analyze(regdomain_lookup("CA", NULL), s, r);
 }
 
 /** Sum of ap_count over every channel in r. */
@@ -70,16 +109,385 @@ static void build_basic_scan(scan_buffer_t *s)
     add_ap(s, 149, 5745, -72, BAND_5_GHZ);
 }
 
-static void test_empty_scan_picks_first_bonus_channels(void)
+static void test_empty_scan_picks_first_clear_channels(void)
 {
-    /* No APs: 1/6/11 get the non-overlap bonus and the earliest wins ties
-       (strict >); 36 is the first non-DFS 5 GHz channel. */
     scan_buffer_t s;
     analysis_result_t r;
     memset(&s, 0, sizeof(s));
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
     CHECK_EQ_INT(r.best_channel_5ghz, 36);
+    CHECK_NEAR(r.best_score_2_4ghz, 100.0, 1e-4);
+    CHECK_NEAR(r.best_score_5ghz, 100.0, 1e-4);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 1000);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
+}
+
+static void test_penalties(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    analyze_ca(&s, &r);
+
+    CHECK_NEAR(metric(&r, 3)->score, 85.0, 1e-4);
+    CHECK_EQ_INT(metric(&r, 3)->penalty_reason, PENALTY_NOT_1_6_11);
+    CHECK_NEAR(metric(&r, 3)->penalty, 15.0, 1e-6);
+    CHECK_NEAR(metric(&r, 52)->score, 95.0, 1e-4);
+    CHECK_EQ_INT(metric(&r, 52)->penalty_reason, PENALTY_DFS);
+    CHECK_NEAR(metric(&r, 52)->penalty, 5.0, 1e-6);
+    CHECK_NEAR(metric(&r, 144)->score, 95.0, 1e-4);
+    CHECK_NEAR(metric(&r, 36)->score, 100.0, 1e-4);
+    CHECK_EQ_INT(metric(&r, 36)->penalty_reason, PENALTY_NONE);
+    CHECK_NEAR(metric(&r, 36)->penalty, 0.0, 1e-6);
+    CHECK_NEAR(metric(&r, 11)->score, 100.0, 1e-4);
+    CHECK_NEAR(metric(&r, 149)->score, 100.0, 1e-4);
+}
+
+static void test_five_radios_on_36(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_aps(&s, 5, 36, 5180, -60, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    CHECK_NEAR(metric(&r, 36)->score, 21.875, 1e-4);
+    CHECK_EQ_INT(metric(&r, 36)->same_radios, 5);
+    CHECK_EQ_INT(metric(&r, 36)->same_n, 150);
+}
+
+static void test_adjacent_5ghz_tail(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 40, 5200, -50, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    CHECK_NEAR(metric(&r, 36)->score, 84.8485, 1e-4);
+    CHECK_EQ_INT(metric(&r, 36)->overlap_radios, 1);
+    CHECK_EQ_INT(metric(&r, 36)->overlap_n, 5);
+}
+
+static void test_wide_neighbour_covers(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_wide_ap(&s, 36, 5180, -60, 80, 5210);
+    analyze_ca(&s, &r);
+    CHECK_NEAR(metric(&r, 44)->score, 63.6364, 1e-4);
+    CHECK_EQ_INT(metric(&r, 44)->cover_radios, 1);
+    CHECK_EQ_INT(metric(&r, 44)->cover_n, 24);
+    CHECK_EQ_INT(metric(&r, 44)->same_radios + metric(&r, 44)->overlap_radios, 0);
+}
+
+static void build_tie_across_groups(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    add_ap(s, 1,  2412, -89, BAND_2_4_GHZ);
+    add_ap(s, 2,  2417, -85, BAND_2_4_GHZ);
+    add_ap(s, 6,  2437, -83, BAND_2_4_GHZ);
+    add_ap(s, 11, 2462, -60, BAND_2_4_GHZ);
+}
+
+static void build_tie_across_penalties(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    add_ap(s, 1, 2412, -62, BAND_2_4_GHZ);
+    add_ap(s, 5, 2432, -76, BAND_2_4_GHZ);
+    add_ap(s, 9, 2452, -60, BAND_2_4_GHZ);
+}
+
+static void test_tie_across_groups(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_tie_across_groups(&s);
+    analyze_ca(&s, &r);
+
+    /* Both channels carry a load of 7/30. */
+    CHECK_EQ_INT(metric(&r, 1)->same_n, 1);
+    CHECK_EQ_INT(metric(&r, 1)->overlap_n, 4);
+    CHECK_EQ_INT(metric(&r, 6)->same_n, 7);
+    CHECK_EQ_INT(metric(&r, 6)->overlap_n, 0);
+    CHECK_EQ_INT(load_n(metric(&r, 1)), 14);
+    CHECK_EQ_INT(load_n(metric(&r, 6)), 14);
+    CHECK(metric(&r, 1)->score == metric(&r, 6)->score);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 857);
+}
+
+static void test_tie_across_penalties(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_tie_across_penalties(&s);
+    analyze_ca(&s, &r);
+
+    CHECK_NEAR(metric(&r, 1)->score, 60.0, 1e-4);
+    CHECK_NEAR(metric(&r, 5)->score, 60.0, 1e-4);
+    CHECK_EQ_INT(metric(&r, 5)->penalty_reason, PENALTY_NOT_1_6_11);
+    CHECK_EQ_INT(metric(&r, 1)->score_tenths, 600);
+    CHECK_EQ_INT(metric(&r, 5)->score_tenths, 600);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+}
+
+static void reverse_entries(scan_buffer_t *s)
+{
+    for (size_t i = 0, j = s->count - 1; i < j; i++, j--) {
+        scan_result_t t = s->entries[i];
+        s->entries[i] = s->entries[j];
+        s->entries[j] = t;
+    }
+}
+
+static void check_same_result(const analysis_result_t *got, const analysis_result_t *want);
+
+static void test_order_independent(void)
+{
+    void (*const builds[])(scan_buffer_t *) = { build_tie_across_groups,
+                                                build_tie_across_penalties };
+
+    for (size_t b = 0; b < sizeof(builds) / sizeof(builds[0]); b++) {
+        scan_buffer_t s;
+        analysis_result_t fwd, rev;
+        builds[b](&s);
+        analyze_ca(&s, &fwd);
+        reverse_entries(&s);
+        analyze_ca(&s, &rev);
+        check_same_result(&rev, &fwd);
+        for (size_t i = 0; i < rev.channel_count && i < fwd.channel_count; i++) {
+            CHECK(rev.channels[i].score == fwd.channels[i].score);
+        }
+        CHECK_EQ_INT(rev.best_channel_2_4ghz, 1);
+    }
+}
+
+static void test_strong_tails_cost_a_clear_channel(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_aps(&s, 2, 5, 2432, -40, BAND_2_4_GHZ);
+    add_ap(&s, 11, 2462, -60, BAND_2_4_GHZ);
+    analyze_ca(&s, &r);
+    CHECK_NEAR(metric(&r, 1)->score, 48.2759, 1e-4);
+    CHECK_EQ_INT(metric(&r, 1)->overlap_radios, 2);
+    CHECK_NEAR(metric(&r, 11)->score, 58.3333, 1e-4);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
+
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 5, 2432, -60, BAND_2_4_GHZ);
+    analyze_ca(&s, &r);
+    CHECK_NEAR(metric(&r, 1)->score, 100.0, 1e-4);
+}
+
+static void test_floor_at_zero(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_aps(&s, 10, 3, 2422, -40, BAND_2_4_GHZ);
+    analyze_ca(&s, &r);
+    CHECK(metric(&r, 3)->score == 0.0f);
+    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 0);
+}
+
+static const char *cycle_text(const scan_buffer_t *s, const analysis_result_t *r)
+{
+    static char text[64 * 1024];
+    FILE       *sink = tmpfile();
+    size_t      n = 0;
+
+    if (!sink) {
+        CHECK(sink != NULL);
+        text[0] = '\0';
+        return text;
+    }
+    log_capture_begin();
+    CHECK_EQ_INT(logger_events_enable(sink, NULL), 0);
+    events_cycle(s, 0, r);
+    (void)log_capture_end();
+    rewind(sink);
+    n = fread(text, 1, sizeof(text) - 1, sink);
+    text[n] = '\0';
+    fclose(sink);
+    return text;
+}
+
+/** The line of @p text that starts with @p prefix, without its newline, or "". */
+static const char *line_of(const char *text, const char *prefix)
+{
+    static char line[512];
+    const char *p = strstr(text, prefix);
+    const char *eol = p ? strchr(p, '\n') : NULL;
+    size_t      len = p ? (eol ? (size_t)(eol - p) : strlen(p)) : 0;
+
+    if (len >= sizeof(line)) {
+        len = sizeof(line) - 1;
+    }
+    memcpy(line, p ? p : "", len);
+    line[len] = '\0';
+    return line;
+}
+
+/** The "score" value on channel @p ch's line in @p text. A failed check and "" if missing. */
+static const char *printed_score(const char *text, uint8_t ch)
+{
+    static char score[16];
+    char        key[64];
+    const char *p;
+
+    snprintf(key, sizeof(key), "\"type\":\"channel\",\"cycle\":0,\"ch\":%u,", (unsigned)ch);
+    p = strstr(line_of(text, key), "\"score\":");
+    CHECK(p != NULL);
+    score[0] = '\0';
+    if (p) {
+        sscanf(p + strlen("\"score\":"), "%15[^,}]", score);
+    }
+    return score;
+}
+
+static const char *tenths_text(int32_t t)
+{
+    static char buf[16];
+    long        a = t < 0 ? -(long)t : (long)t;
+
+    snprintf(buf, sizeof(buf), "%s%ld.%ld", t < 0 ? "-" : "", a / 10, a % 10);
+    return buf;
+}
+
+/*
+ * 2.4 GHz: 237 over 2 * SCORE_SPAN on 1 (26.168) and 236 on 6 (26.25, half-way),
+ * every other channel lower. 5 GHz: 237 on 36 and 185 on DFS channel 52 (26.227),
+ * the same tenths though 52's float is higher, every other channel lower.
+ */
+static void build_rank_scan(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    add_aps(s, 3, 1, 2412, -60, BAND_2_4_GHZ);
+    add_ap(s, 1, 2412, -63, BAND_2_4_GHZ);
+    add_ap(s, 2, 2417, -88, BAND_2_4_GHZ);
+    add_aps(s, 3, 6, 2437, -60, BAND_2_4_GHZ);
+    add_ap(s, 6, 2437, -62, BAND_2_4_GHZ);
+    add_aps(s, 4, 11, 2462, -60, BAND_2_4_GHZ);
+
+    add_aps(s, 3, 36, 5180, -60, BAND_5_GHZ);
+    add_ap(s, 36, 5180, -63, BAND_5_GHZ);
+    add_ap(s, 40, 5200, -54, BAND_5_GHZ);
+    add_aps(s, 4, 40, 5200, -60, BAND_5_GHZ);
+    add_aps(s, 4, 44, 5220, -60, BAND_5_GHZ);
+    add_aps(s, 4, 48, 5240, -60, BAND_5_GHZ);
+    add_aps(s, 3, 52, 5260, -60, BAND_5_GHZ);
+    add_ap(s, 52, 5260, -89, BAND_5_GHZ);
+    add_ap(s, 56, 5280, -54, BAND_5_GHZ);
+    add_aps(s, 3, 56, 5280, -60, BAND_5_GHZ);
+    add_aps(s, 4, 60, 5300, -60, BAND_5_GHZ);
+    add_aps(s, 4, 64, 5320, -60, BAND_5_GHZ);
+    for (int i = 0; i < 4; i++) {
+        add_wide_ap(s, 100, 5500, -20, 160, 5570);
+        add_wide_ap(s, 132, 5660, -20, 80, 5690);
+        add_wide_ap(s, 149, 5745, -20, 160, 5815);
+    }
+}
+
+static void test_scores_rank_as_printed(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    build_rank_scan(&s);
+    analyze_ca(&s, &r);
+
+    CHECK_EQ_INT(load_n(metric(&r, 1)), 237);
+    CHECK_EQ_INT(load_n(metric(&r, 6)), 236);
+    CHECK_EQ_INT(load_n(metric(&r, 36)), 237);
+    CHECK_EQ_INT(load_n(metric(&r, 52)), 185);
+    CHECK_NEAR(metric(&r, 6)->score, 26.25, 1e-4);
+    CHECK_EQ_INT(metric(&r, 1)->score_tenths, 262);
+    CHECK_EQ_INT(metric(&r, 6)->score_tenths, 263);
+    CHECK_EQ_INT(metric(&r, 36)->score_tenths, 262);
+    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 262);
+    CHECK(metric(&r, 52)->score > metric(&r, 36)->score);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 6);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 263);
+    CHECK_EQ_INT(r.best_channel_5ghz, 36);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 262);
+    CHECK(r.best_score_5ghz == metric(&r, 36)->score);
+    CHECK_EQ_INT(metric(&r, 136)->cover_radios, 4);
+    CHECK_EQ_INT(metric(&r, 104)->cover_radios, 4);
+
+    const char *text = cycle_text(&s, &r);
+    CHECK_STR(printed_score(text, 6), "26.3");
+    CHECK_STR(printed_score(text, 1), "26.2");
+    CHECK_STR(printed_score(text, 52), "26.2");
+    for (size_t i = 0; i < r.channel_count; i++) {
+        CHECK_STR(printed_score(text, r.channels[i].channel_number),
+                  tenths_text(r.channels[i].score_tenths));
+    }
+    CHECK(strstr(text, "\"best_24_ch\":6,\"best_24_score\":26.3,"
+                       "\"best_5_ch\":36,\"best_5_score\":26.2,") != NULL);
+}
+
+static void test_half_way_tenths_round_up(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    /* 11 scores exactly 8400 / 8000 = 1.05 (a float holds 1.0499999), 1 and 6 8400 / 8004. */
+    memset(&s, 0, sizeof(s));
+    for (int i = 0; i < 87; i++) {
+        add_wide_ap(&s, 4, 2427, -40, 40, 2437);
+    }
+    add_wide_ap(&s, 4, 2427, -52, 40, 2437);
+    add_ap(&s, 11, 2462, -89, BAND_2_4_GHZ);
+    analyze_ca(&s, &r);
+
+    CHECK_EQ_INT(load_n(metric(&r, 11)), 8000 - 84);
+    CHECK_EQ_INT(load_n(metric(&r, 1)), 8004 - 84);
+    CHECK_EQ_INT(metric(&r, 11)->score_tenths, 11);
+    CHECK_EQ_INT(metric(&r, 1)->score_tenths, 10);
+    CHECK_EQ_INT(metric(&r, 6)->score_tenths, 10);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 11);
+}
+
+static void test_one_radio_two_entries(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 36, 5180, -60, BAND_5_GHZ);
+    snprintf(s.entries[0].bssid, BSSID_STR_LEN, "02:00:00:00:02:a0");
+    add_ap(&s, 36, 5180, -80, BAND_5_GHZ);
+    snprintf(s.entries[1].bssid, BSSID_STR_LEN, "02:00:00:00:02:a1");
+    analyze_ca(&s, &r);
+
+    CHECK_EQ_INT(metric(&r, 36)->ap_count, 2);
+    CHECK_EQ_INT(metric(&r, 36)->avg_signal_dbm, -70);
+    CHECK_EQ_INT(metric(&r, 36)->max_signal_dbm, -60);
+    CHECK_EQ_INT(metric(&r, 36)->same_radios, 1);
+    CHECK_EQ_INT(metric(&r, 36)->same_n, 30);
+}
+
+static void test_forbidden_channel_ap_still_reaches(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, scan_freq_to_channel(2472), 2472, -50, scan_freq_to_band(2472));
+    add_ap(&s, scan_freq_to_channel(5600), 5600, -50, scan_freq_to_band(5600));
+    analyze_ca(&s, &r);
+
+    CHECK_EQ_INT(find_channel(&r, 13), -1);
+    CHECK_EQ_INT(find_channel(&r, 120), -1);
+    CHECK(metric(&r, 11)->score < 100.0f);
+    CHECK_NEAR(metric(&r, 11)->score, 48.2759, 1e-4);
+    CHECK_EQ_INT(metric(&r, 11)->overlap_radios, 1);
+    CHECK_NEAR(metric(&r, 116)->score, 79.8485, 1e-4);
+    CHECK_EQ_INT(metric(&r, 116)->overlap_radios, 1);
 }
 
 static void test_busy_1_and_6_recommends_11(void)
@@ -171,14 +579,11 @@ static void test_analyze_channel_14_still_overlaps(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &empty, &want);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &got);
 
-    /* Channel 11 is 3 apart: W_OVERLAP_PENALTY (10) times 2/5. Channel 9 is 5 apart. */
-    int w11 = find_channel(&want, 11), g11 = find_channel(&got, 11);
-    int w9  = find_channel(&want, 9),  g9  = find_channel(&got, 9);
-    CHECK(w11 >= 0 && g11 >= 0 && w9 >= 0 && g9 >= 0);
-    if (w11 >= 0 && g11 >= 0 && w9 >= 0 && g9 >= 0) {
-        CHECK_NEAR(want.channels[w11].score - got.channels[g11].score, 4.0, 1e-4);
-        CHECK(got.channels[g9].score == want.channels[w9].score);
-    }
+    /* 22 MHz from channel 11 counts as 20: the first channel outside. Channel 9 is 32 away. */
+    CHECK_NEAR(metric(&got, 11)->score, 84.8485, 1e-4);
+    CHECK_EQ_INT(metric(&got, 11)->overlap_radios, 1);
+    CHECK(metric(&got, 9)->score == metric(&want, 9)->score);
+    CHECK_EQ_INT(metric(&got, 9)->overlap_radios, 0);
 }
 
 /** ap_count of channel @p ch, or -1 (a failed check) if @p r lacks it. */
@@ -197,18 +602,33 @@ static void connect_to(scan_buffer_t *s, const char *bssid, uint16_t freq)
     snprintf(s->link.bssid, sizeof(s->link.bssid), "%s", bssid);
 }
 
+static void check_same_metric(const channel_metric_t *got, const channel_metric_t *want)
+{
+    CHECK_EQ_INT(got->channel_number, want->channel_number);
+    CHECK_EQ_INT(got->ap_count, want->ap_count);
+    CHECK_NEAR(got->score, want->score, 1e-4);
+    CHECK_EQ_INT(got->score_tenths, want->score_tenths);
+    CHECK_EQ_INT(got->same_radios, want->same_radios);
+    CHECK_EQ_INT(got->cover_radios, want->cover_radios);
+    CHECK_EQ_INT(got->overlap_radios, want->overlap_radios);
+    CHECK_EQ_INT(got->same_n, want->same_n);
+    CHECK_EQ_INT(got->cover_n, want->cover_n);
+    CHECK_EQ_INT(got->overlap_n, want->overlap_n);
+}
+
 static void check_same_result(const analysis_result_t *got, const analysis_result_t *want)
 {
     CHECK_EQ_INT(got->channel_count, want->channel_count);
     for (size_t i = 0; i < got->channel_count && i < want->channel_count; i++) {
-        CHECK_EQ_INT(got->channels[i].ap_count, want->channels[i].ap_count);
-        CHECK_NEAR(got->channels[i].score, want->channels[i].score, 1e-4);
+        check_same_metric(&got->channels[i], &want->channels[i]);
     }
     CHECK_EQ_INT(got->best_channel_2_4ghz, want->best_channel_2_4ghz);
     CHECK_EQ_INT(got->best_channel_5ghz, want->best_channel_5ghz);
+    CHECK_EQ_INT(got->best_tenths_2_4ghz, want->best_tenths_2_4ghz);
+    CHECK_EQ_INT(got->best_tenths_5ghz, want->best_tenths_5ghz);
 }
 
-static void test_analyze_unii4_ap_is_no_candidate(void)
+static void test_unii4_ap_still_reaches(void)
 {
     static const char *const countries[] = { "CA", "US" };
 
@@ -225,8 +645,56 @@ static void test_analyze_unii4_ap_is_no_candidate(void)
 
         CHECK_EQ_INT(find_channel(&got, 169), -1);
         CHECK_EQ_INT(total_aps(&got), 0);
-        check_same_result(&got, &want);
+        CHECK_NEAR(metric(&got, 165)->score, 84.8485, 1e-4);
+        CHECK_EQ_INT(metric(&got, 165)->overlap_radios, 1);
+        CHECK_EQ_INT(got.channel_count, want.channel_count);
+        for (size_t i = 0; i < got.channel_count && i < want.channel_count; i++) {
+            if (got.channels[i].channel_number != 165) {
+                check_same_metric(&got.channels[i], &want.channels[i]);
+            }
+        }
+        CHECK_EQ_INT(got.best_channel_5ghz, want.best_channel_5ghz);
     }
+}
+
+static void test_no_link_scores_everything(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    long radios = 0;
+
+    build_basic_scan(&s);
+    snprintf(s.link.bssid, sizeof(s.link.bssid), "02:00:00:00:00:60");
+    s.link.freq_mhz = 2462;                     /* not connected */
+    analyze_ca(&s, &r);
+    for (size_t i = 0; i < r.channel_count; i++) {
+        radios += r.channels[i].same_radios;
+    }
+    CHECK_EQ_INT(radios, 8);
+    CHECK_EQ_INT(metric(&r, 11)->same_n, 25);
+    CHECK_NEAR(metric(&r, 11)->score, 62.6866, 1e-4);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
+}
+
+static void test_same_router_out_of_every_group(void)
+{
+    scan_buffer_t with, without;
+    analysis_result_t got, want;
+
+    build_basic_scan(&without);
+    connect_to(&without, "02:00:00:00:01:a0", 5180);
+    with = without;
+    add_wide_ap(&with, 36, 5180, -40, 80, 5210);       /* the connected AP */
+    snprintf(with.entries[with.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:01:a0");
+    add_wide_ap(&with, 36, 5180, -41, 80, 5210);       /* its guest network */
+    snprintf(with.entries[with.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:01:a1");
+    add_wide_ap(&with, 6, 2437, -45, 40, 2447);        /* its 2.4 GHz radio */
+    snprintf(with.entries[with.count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:01:a8");
+    analyze_ca(&with, &got);
+    analyze_ca(&without, &want);
+    check_same_result(&got, &want);
+    CHECK_EQ_INT(metric(&got, 44)->cover_radios, 0);
+    CHECK_EQ_INT(metric(&got, 10)->cover_radios, 0);       /* the 40 MHz radio's secondary */
 }
 
 static void test_connected_ap_excluded(void)
@@ -287,7 +755,7 @@ static void test_guest_network_excluded(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
     CHECK_EQ_INT(aps_on(&r, 11), 0);
 
-    /* Out of the overlap penalty on channels 7-10 too. */
+    /* Out of the channels they reach too. */
     scan_buffer_t neighbours;
     analysis_result_t want;
     memset(&neighbours, 0, sizeof(neighbours));
@@ -362,12 +830,11 @@ static void test_router_other_band_excluded(void)
     CHECK_EQ_INT(aps_on(&r, 153), 1);
 }
 
-static void test_router_other_band_out_of_overlap_penalty(void)
+static void test_router_other_band_out_of_scores(void)
 {
     scan_buffer_t with, without;
     analysis_result_t got, want;
 
-    /* The router's ch 6 radio adds no overlap penalty to ch 2-10. */
     build_basic_scan(&without);
     connect_to(&without, "02:00:00:00:00:70", 5180);   /* AP 07, on ch 36 */
     with = without;
@@ -607,41 +1074,73 @@ static void test_failed_cycle_emits_scan_failed(void)
     CHECK_EQ_INT(analyses, 2);                 /* the failed cycle isn't analyzed */
 }
 
+static void test_logs_print_tenths(void)
+{
+    const char *log;
+
+    if (arig_start() != 0) {
+        return;
+    }
+    pthread_mutex_lock(&arig.mutex);            /* the thread reads timestamp_ns */
+    build_rank_scan(&arig.buf);
+    pthread_mutex_unlock(&arig.mutex);
+    arig_publish(1000000, 0, 0, NULL);
+    CHECK(arig_wait_type("analysis", 1) != NULL);
+    log = arig_stop();
+    CHECK(strstr(log, "Best 2.4GHz=ch6 (score=26.3)") != NULL);
+    CHECK(strstr(log, "Best 5GHz=ch36 (score=26.2)") != NULL);
+    CHECK(strstr(line_of(log, "Ch   6 (2437 MHz) [2.4G]: "),
+                 "same=3.9333 cover=0.0000 overlap=0.0000 penalty=0.0, score=26.3") != NULL);
+    CHECK(strstr(line_of(log, "Ch   1 (2412 MHz) [2.4G]: "),
+                 "same=3.9000 cover=0.0000 overlap=0.0333 penalty=0.0, score=26.2") != NULL);
+    CHECK(strstr(line_of(log, "Ch 104 (5520 MHz) [5G]: "),
+                 "same=0.0000 cover=4.0000 overlap=0.0000 penalty=5.0, score=20.9") != NULL);
+}
+
 static void test_golden_basic_scan(void)
 {
-    /* Characterization values pinned 2026-11-23, change them only with an
-       intended scoring change. */
     static const struct { uint8_t ch; double score; } want[] = {
-        { 1, 32.183907 }, { 3, 56.0 }, { 6, 27.968750 },
-        { 11, 40.454544 }, { 36, 30.535715 }, { 149, 30.410959 },
+        { 1, 45.6522 }, { 3, 6.3740 }, { 6, 37.5 },
+        { 11, 62.6866 }, { 36, 58.3333 }, { 149, 70.0 },
     };
     scan_buffer_t s;
     analysis_result_t r;
     build_basic_scan(&s);
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
 
-    CHECK_EQ_INT(r.best_channel_2_4ghz, 10);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
     CHECK_EQ_INT(r.best_channel_5ghz, 40);
-    CHECK_NEAR(r.best_score_2_4ghz, 66.0, 1e-4);
-    CHECK_NEAR(r.best_score_5ghz, 85.0, 1e-4);
+    CHECK_NEAR(r.best_score_2_4ghz, 62.6866, 1e-4);
+    CHECK_NEAR(r.best_score_5ghz, 100.0, 1e-4);
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
-        int idx = find_channel(&r, want[i].ch);
-        CHECK(idx >= 0);
-        if (idx >= 0) {
-            CHECK_NEAR(r.channels[idx].score, want[i].score, 1e-4);
-        }
+        CHECK_NEAR(metric(&r, want[i].ch)->score, want[i].score, 1e-4);
     }
     CHECK_EQ_INT(total_aps(&r), 8);
 }
 
 int main(void)
 {
-    RUN(test_empty_scan_picks_first_bonus_channels);
+    RUN(test_empty_scan_picks_first_clear_channels);
+    RUN(test_penalties);
+    RUN(test_five_radios_on_36);
+    RUN(test_adjacent_5ghz_tail);
+    RUN(test_wide_neighbour_covers);
+    RUN(test_tie_across_groups);
+    RUN(test_tie_across_penalties);
+    RUN(test_order_independent);
+    RUN(test_strong_tails_cost_a_clear_channel);
+    RUN(test_floor_at_zero);
+    RUN(test_scores_rank_as_printed);
+    RUN(test_half_way_tenths_round_up);
+    RUN(test_one_radio_two_entries);
+    RUN(test_forbidden_channel_ap_still_reaches);
+    RUN(test_no_link_scores_everything);
+    RUN(test_same_router_out_of_every_group);
     RUN(test_busy_1_and_6_recommends_11);
     RUN(test_regdomain_filters_channels);
     RUN(test_analyze_ignores_unknown_channels);
     RUN(test_analyze_off_grid_changes_nothing);
-    RUN(test_analyze_unii4_ap_is_no_candidate);
+    RUN(test_unii4_ap_still_reaches);
     RUN(test_analyze_channel_14_still_overlaps);
     RUN(test_golden_basic_scan);
     RUN(test_connected_ap_excluded);
@@ -652,9 +1151,10 @@ int main(void)
     RUN(test_same_oui_neighbour_counts);
     RUN(test_next_address_block_counts);
     RUN(test_router_other_band_excluded);
-    RUN(test_router_other_band_out_of_overlap_penalty);
+    RUN(test_router_other_band_out_of_scores);
     RUN(test_disconnected_link_excludes_nothing);
     RUN(test_missed_publish_keeps_its_overruns);
     RUN(test_failed_cycle_emits_scan_failed);
+    RUN(test_logs_print_tenths);
     return test_finish();
 }

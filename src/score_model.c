@@ -15,6 +15,7 @@
 #define LOSS_160_DB 9
 #define EDGE_STEPS  3
 #define SCORE_MAX   100.0
+#define SCORE_MAX_TENTHS 1000
 #define NO_REACH    INT_MIN /* below any floor */
 
 /* Loss at 5, 10 and 15 MHz beyond the inside of the transmitter's width. */
@@ -116,6 +117,23 @@ float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float pe
     const double score = SCORE_MAX / (1.0 + load / SCORE_HALF_LOAD) - (double)penalty;
 
     return score > 0.0 ? (float)score : 0.0f;
+}
+
+/*
+ * With half load H = NUM / DEN and load L / D, D = SCORE_OVERLAP_DEN * SCORE_SPAN:
+ * 100 / (1 + L / (D * H)) = 100 * NUM * D / (NUM * D + DEN * L).
+ */
+int32_t score_tenths_from_loads(uint32_t same, uint32_t cover, uint32_t overlap,
+                                int32_t penalty_tenths)
+{
+    const int64_t d   = (int64_t)SCORE_OVERLAP_DEN * SCORE_SPAN;
+    const int64_t l   = SCORE_OVERLAP_DEN * ((int64_t)same + (int64_t)cover) +
+                        SCORE_OVERLAP_NUM * (int64_t)overlap;
+    const int64_t num = (int64_t)SCORE_MAX_TENTHS * SCORE_HALF_LOAD_NUM * d;
+    const int64_t den = SCORE_HALF_LOAD_NUM * d + SCORE_HALF_LOAD_DEN * l;
+    const int64_t tenths = (HALF * num + den) / (HALF * den) - penalty_tenths;
+
+    return tenths > 0 ? (int32_t)tenths : 0;
 }
 
 typedef struct {

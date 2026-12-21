@@ -66,8 +66,10 @@ for the connected router's radio in that band, given its neighbours.
 (0 is a real reading). All four are also null for an AP the analyzer didn't ask or got no answer
 from that cycle (requests stop at the first failure, after a failed link query, or after 1 s), so
 null means unknown, not that the AP advertises none. The analyzer asks only with `-j` or `-J` (at
-most one request per AP), and with `-J` stops when its output fails. The scores use none of them
-yet. Streams from releases before 2.1.0 are schema 1 too and don't have the four keys at all.
+most one request per AP), and with `-J` stops when its output fails. The scores use `width` and
+`center`, per radio: APs on one frequency in one BSSID block count as one radio, which takes the
+width of its strongest AP that has one, and 20 MHz when none has. `stations` and `utilization` are
+not used. Streams from releases before 2.1.0 are schema 1 too and don't have the four keys at all.
 
 `same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
 block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block

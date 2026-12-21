@@ -115,16 +115,29 @@ typedef struct {
  * Channel Analysis Structures
  * ========================================================================= */
 
+typedef enum {
+    PENALTY_NONE       = 0,
+    PENALTY_DFS        = 1,   /**< A 5 GHz radar channel */
+    PENALTY_NOT_1_6_11 = 2    /**< A 2.4 GHz channel other than 1, 6 and 11 */
+} penalty_reason_t;
+
 typedef struct {
     uint8_t  channel_number;
     uint16_t freq_mhz;
     wifi_band_t band;
 
-    uint16_t ap_count;          /**< Without the connected AP's router */
+    uint16_t ap_count;          /**< Entries on the channel, without the connected AP's router */
     int8_t   avg_signal_dbm;
     int8_t   max_signal_dbm;
 
-    float    score;             /**< Higher is better (channel_analyzer.c) */
+    float    score;             /**< Higher is better (score_model.h) */
+    int32_t  score_tenths;      /**< score_tenths_from_loads(): what is ranked and printed */
+    float    penalty;
+    uint8_t  penalty_reason;    /**< penalty_reason_t */
+
+    /** Radios in each group, and their weights' sum over SCORE_SPAN. */
+    uint16_t same_radios, cover_radios, overlap_radios;
+    uint32_t same_n, cover_n, overlap_n;
 } channel_metric_t;
 
 typedef struct {
@@ -135,6 +148,8 @@ typedef struct {
     uint8_t best_channel_5ghz;    /**< 0: no candidate */
     float   best_score_2_4ghz;
     float   best_score_5ghz;
+    int32_t best_tenths_2_4ghz;
+    int32_t best_tenths_5ghz;
 } analysis_result_t;
 
 /* =========================================================================

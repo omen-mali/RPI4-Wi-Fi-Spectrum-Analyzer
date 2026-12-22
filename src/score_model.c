@@ -14,7 +14,6 @@
 #define LOSS_80_DB  6
 #define LOSS_160_DB 9
 #define EDGE_STEPS  3
-#define SCORE_MAX   100.0
 #define SCORE_MAX_TENTHS 1000
 #define NO_REACH    INT_MIN /* below any floor */
 
@@ -107,16 +106,6 @@ score_group_t score_radio_on_channel(const score_radio_t *r, uint16_t cand_freq_
         return SCORE_SAME;
     }
     return wide && is_cover(r, width, cand_freq_mhz) ? SCORE_COVER : SCORE_OVERLAP;
-}
-
-float score_from_loads(uint32_t same, uint32_t cover, uint32_t overlap, float penalty)
-{
-    const double load = (SCORE_OVERLAP_DEN * ((double)same + (double)cover) +
-                         SCORE_OVERLAP_NUM * (double)overlap) /
-                        (SCORE_OVERLAP_DEN * (double)SCORE_SPAN);
-    const double score = SCORE_MAX / (1.0 + load / SCORE_HALF_LOAD) - (double)penalty;
-
-    return score > 0.0 ? (float)score : 0.0f;
 }
 
 int32_t score_penalty_tenths(penalty_reason_t reason)

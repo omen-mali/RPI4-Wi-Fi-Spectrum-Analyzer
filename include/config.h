@@ -130,9 +130,7 @@ typedef struct {
     int8_t   avg_signal_dbm;
     int8_t   max_signal_dbm;
 
-    float    score;             /**< Higher is better (score_model.h) */
-    int32_t  score_tenths;      /**< score_tenths_from_loads(): what is ranked and printed */
-    float    penalty;
+    int32_t  score_tenths;      /**< Higher is better: what is ranked and printed */
     uint8_t  penalty_reason;    /**< penalty_reason_t */
 
     /** Radios in each group, and their weights' sum over SCORE_SPAN. */

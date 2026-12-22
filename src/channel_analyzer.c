@@ -46,7 +46,7 @@ static void fill_channel_metric(channel_metric_t *metric,
     metric->ap_count       = 0;
     metric->avg_signal_dbm = 0;
     metric->max_signal_dbm = -128;
-    metric->score          = 0.0f;
+    metric->score_tenths   = 0;
 
     for (size_t ap = 0; ap < scan_data->count; ap++) {
         if (scan_data->entries[ap].freq_mhz == info->center_freq_mhz &&
@@ -105,21 +105,18 @@ static int is_non_dfs_5ghz(uint8_t channel)
     return (channel < 52 || channel > 144);
 }
 
-/** Sets the penalty and its reason. @return The penalty in tenths. */
+/** Sets the penalty reason. @return The penalty in tenths. */
 static int32_t set_penalty(channel_metric_t *m)
 {
     penalty_reason_t reason = PENALTY_NONE;
-    int32_t          tenths;
 
     if (m->band == BAND_2_4_GHZ && !is_non_overlapping_24ghz(m->channel_number)) {
         reason = PENALTY_NOT_1_6_11;
     } else if (m->band == BAND_5_GHZ && !is_non_dfs_5ghz(m->channel_number)) {
         reason = PENALTY_DFS;
     }
-    tenths            = score_penalty_tenths(reason);
     m->penalty_reason = (uint8_t)reason;
-    m->penalty        = (float)tenths / 10.0f;
-    return tenths;
+    return score_penalty_tenths(reason);
 }
 
 static void score_channel(channel_metric_t *m, const score_radio_t *radios, size_t count)
@@ -147,7 +144,6 @@ static void score_channel(channel_metric_t *m, const score_radio_t *radios, size
     }
     const int32_t penalty_tenths = set_penalty(m);
 
-    m->score        = score_from_loads(m->same_n, m->cover_n, m->overlap_n, m->penalty);
     m->score_tenths = score_tenths_from_loads(m->same_n, m->cover_n, m->overlap_n, penalty_tenths);
 }
 
@@ -304,7 +300,8 @@ void *channel_analyzer_run(void *arg)
                     m->band == BAND_2_4_GHZ ? "2.4G" : "5G",
                     m->ap_count, m->avg_signal_dbm,
                     (double)m->same_n / SCORE_SPAN, (double)m->cover_n / SCORE_SPAN,
-                    (double)m->overlap_n / SCORE_SPAN, (double)m->penalty,
+                    (double)m->overlap_n / SCORE_SPAN,
+                    (double)score_penalty_tenths((penalty_reason_t)m->penalty_reason) / TENTHS,
                     (double)m->score_tenths / TENTHS);
         }
     }

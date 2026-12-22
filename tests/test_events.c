@@ -266,7 +266,6 @@ static void test_edge_cycle_matches_golden(void)
     result.channels[0].max_signal_dbm = -48;
     result.channels[0].same_radios    = 1;
     result.channels[0].same_n         = 30;
-    result.channels[0].score          = 58.3f;
     result.channels[0].score_tenths   = 583;
     result.best_channel_2_4ghz = 6;
     result.best_tenths_2_4ghz  = 583;
@@ -386,7 +385,6 @@ static void test_longest_channel_line(void)
     m->avg_signal_dbm    = -128;
     m->max_signal_dbm    = -128;
     m->score_tenths      = 1000;
-    m->penalty           = 15.0f;
     m->penalty_reason    = PENALTY_NOT_1_6_11;
     m->same_radios       = 9997;
     m->cover_radios      = 9998;
@@ -419,7 +417,6 @@ static void test_scores_print_from_tenths(void)
         result.channels[0].channel_number = 36;
         result.channels[0].freq_mhz       = 5180;
         result.channels[0].band           = BAND_5_GHZ;
-        result.channels[0].score          = 99.0f;    /* not what is printed */
         result.channels[0].score_tenths   = cases[i].tenths;
         result.best_channel_5ghz = 36;
         result.best_tenths_5ghz  = cases[i].tenths;

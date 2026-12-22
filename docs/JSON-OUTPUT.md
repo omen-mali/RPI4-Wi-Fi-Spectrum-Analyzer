@@ -68,11 +68,14 @@ weaker.
 `utilization` come from the AP's BSS Load element, which many APs don't send, and are null together
 (0 is a real reading). All four are also null for an AP the analyzer didn't ask or got no answer
 from that cycle (requests stop at the first failure, after a failed link query, or after 1 s), so
-null means unknown, not that the AP advertises none. The analyzer asks only with `-j` or `-J` (at
-most one request per AP), and with `-J` stops when its output fails. The scores use `width` and
-`center`, per radio: APs on one frequency in one BSSID block count as one radio, which takes the
-width of its strongest AP that has one, and 20 MHz when none has. `stations` and `utilization` are
-not used. Schema 1 streams from releases before 2.1.0 don't have the four keys at all.
+null means unknown, not that the AP advertises none. The exception is a width read earlier: when a
+cycle reads none for an AP, `width` and `center` take the last ones read for its BSSID and
+frequency, if that reading is at most 6 scans old, counting only scans that found an AP. No key
+marks such a value. `stations` and `utilization` are never carried over. The analyzer asks at most
+once per AP and cycle. The scores use `width` and `center`, per radio: APs on one frequency in one
+BSSID block count as one radio, which takes the width of its strongest AP that has one, and 20 MHz
+when none has. `stations` and `utilization` are not used. Schema 1 streams from releases before
+2.1.0 don't have the four keys at all.
 
 A `channel` line's score can be rebuilt from its loads and the `start` line's constants:
 `load = same_load + cover_load + overlap_factor * overlap_load`, then

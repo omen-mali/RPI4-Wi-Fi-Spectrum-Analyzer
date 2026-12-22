@@ -76,7 +76,7 @@ typedef struct {
     uint8_t  channel;               /**< From freq_mhz, 0 if unknown */
     int8_t   signal_dbm;
     wifi_band_t band;               /**< From freq_mhz */
-    ap_ies_t ies;                   /**< Zero until the scanner reads the elements */
+    ap_ies_t ies;                   /**< Zero where unknown. The width may be an earlier scan's */
 } scan_result_t;
 
 /** The longest wpa_state, INTERFACE_DISABLED, needs 19 bytes. */

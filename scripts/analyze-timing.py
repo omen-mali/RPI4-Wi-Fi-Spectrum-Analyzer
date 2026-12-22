@@ -25,8 +25,8 @@ Metrics:
   scan duration     C - B   (firmware scan, + up to 100 ms with older polling)
   event->publish    D - C   (SCAN_RESULTS request + parse + publish, and the
                             STATUS and SIGNAL_POLL requests in builds with -j,
-                            and the BSS requests with -j or -J, so don't
-                            compare it with older builds)
+                            and the BSS requests, in every run from 3.0.0, so
+                            don't compare it with older builds)
   publish->analysis E - D   (cond-var hand-off to the RR analyzer thread)
 
 --json prints one JSON object keyed by log path instead of the tables. Each

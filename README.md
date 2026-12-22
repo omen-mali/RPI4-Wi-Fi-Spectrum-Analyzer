@@ -179,7 +179,7 @@ of its JSON output closes the pipe.
 | `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | The reply nearly filled the analyzer's 4096-byte buffer (about 50-60 APs), so the AP list is probably cut short (#12). |
 | `wpa_ctrl_request('SCAN_RESULTS') timed out` on every cycle | Too many APs nearby for QNX's socket limit ([threshold and workaround](docs/QNX-TARGET.md#wpa_supplicant)). |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
-| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. With `-j` or `-J` allow at least 1 s more for the AP width requests. |
+| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that, with at least 1 s more for the AP width requests. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
 
 ## Testing and CI
@@ -357,6 +357,7 @@ committing it.
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
 │   ├── ap_ies.h                      AP width and load from BSS elements
+│   ├── width_cache.h                 Last AP widths, for scans that miss them
 │   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
 │   ├── channel_table.h               Channel-centre tables, frequency lookup
@@ -370,6 +371,7 @@ committing it.
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
 │   ├── ap_ies.c                      BSS reply elements to width, center, load
+│   ├── width_cache.c                 Reuse of recent AP widths
 │   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
 │   ├── channel_table.c               Channel-centre tables, frequency lookup

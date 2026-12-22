@@ -29,12 +29,14 @@ the hardware, QNX and Wi-Fi background the code relies on.
   completion can't end the wait. A request that timed out gets a fresh connection, because its late
   reply would be read as the next answer, and a broken monitor is re-attached
   ([libwpactrl's behaviour](PLATFORM.md#wpa_supplicant-and-libwpactrl)).
-- **AP widths and load.** With `-j` or `-J`, the scanner asks for each AP's elements after
-  `SCAN_RESULTS` (`BSS <bssid> MASK=0x402`), at most once per AP and cycle. Requests start only
-  within `WIDTH_QUERY_BUDGET_MS` (1 s) of the first, and the first failure or refusal, or a failed
-  link query, ends them for the cycle, because a stalled wpa_supplicant costs a 10 s timeout per
-  request. The cycle still publishes. Without a reader (no `-j`, or `-J` once its output has failed)
-  no new batch starts, and one already running finishes. What the keys and their nulls mean is in
+- **AP widths and load.** The scanner asks for each AP's elements after `SCAN_RESULTS`
+  (`BSS <bssid> MASK=0x402`), at most once per AP and cycle. Requests start only within
+  `WIDTH_QUERY_BUDGET_MS` (1 s) of the first, and the first failure or refusal, or a failed link
+  query, ends them for the cycle, because a stalled wpa_supplicant costs a 10 s timeout per request.
+  The cycle still publishes. An AP whose width the cycle didn't read takes the last width and
+  centre read for its BSSID and frequency (`width_cache.h`), so a channel's score doesn't jump when
+  the requests stop early. A reading serves at most `WIDTH_CACHE_SCANS` (6) later scans with
+  results. The load is never cached. What the keys and their nulls mean is in
   [JSON-OUTPUT.md](JSON-OUTPUT.md).
 - **No allocation in the scan loop.** The scanner and analyzer contexts are allocated once. The loop
   uses fixed buffers, parses replies in place and logs into a static ring, because `malloc()` can

@@ -44,16 +44,6 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
 int wifi_scanner_set_wake_tolerance(wifi_scanner_t *scanner, uint32_t tolerance_ns);
 
 /**
- * @brief Ask each AP's elements (`BSS <bssid>`) after the link query. Off by default.
- *
- * Callable from any thread at any time. A cycle reads the flag once, after its
- * link query, and a batch of requests already running finishes.
- * Each AP's width, centre and load are published in its scan_result_t::ies,
- * and stay unknown (zero) for those not asked or not answered.
- */
-void wifi_scanner_set_width_queries(wifi_scanner_t *scanner, int on);
-
-/**
  * @brief Query wpa_supplicant's configured regulatory country ("GET country").
  *
  * Call from the main thread before the scanner thread starts (it uses the
@@ -70,6 +60,10 @@ int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
  *
  * Each period_ms slot publishes its results, or the reason a step failed.
  * Slots an overrun missed are skipped and counted.
+ *
+ * Each AP's width, centre and load come from `BSS <bssid>` into its
+ * scan_result_t::ies. An AP not read in the scan takes its last width and
+ * centre (width_cache.h), or they stay unknown (zero).
  *
  * Stop it with pthread_cancel(). Every wait but the ones for the buffer and log
  * mutexes is a cancellation point, and the log mutex wait can be long in the

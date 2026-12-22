@@ -30,6 +30,7 @@
 #define LOST     "Event output failed (No space left"
 #define GOES_ON  "continuing without JSON output"
 #define ANALYSIS "\"type\":\"analysis\""
+#define READ_ONE "Widths: 1 of 8 APs"   /* with wide_ap */
 
 int analyzer_main(int argc, char *argv[]);
 
@@ -50,6 +51,7 @@ static child_t child;
 static int enable_fails;
 static int threads_fail;
 static int shutdown_errno;      /* what OUT_FAILS_AT_SHUTDOWN fails with */
+static int wide_ap;             /* AP 70 on 5180 MHz answers with 80 MHz */
 
 /* --- child side ---------------------------------------------------------- */
 
@@ -113,6 +115,10 @@ static void run_child(const char *flag, out_t kind, int fd)
         snprintf(cmd, sizeof(cmd), "BSS 02:00:00:00:00:%d0 MASK=0x402", i);
         fake_wpa_set_reply(cmd, 0, "");
     }
+    if (wide_ap) {
+        fake_wpa_set_reply("BSS 02:00:00:00:00:70 MASK=0x402", 0,
+                           "bssid=02:00:00:00:00:70\nie=0003616263c003012a00\n");
+    }
     exit(analyzer_main(4, argv));   /* not _exit(): LeakSanitizer runs at exit */
 }
 
@@ -141,7 +147,7 @@ static void start(const char *flag, out_t kind)
     }
     close(fds[1]);
     child.out = fds[0];
-    enable_fails = threads_fail = shutdown_errno = 0;
+    enable_fails = threads_fail = shutdown_errno = wide_ap = 0;
 }
 
 /** Collect output until it holds @p what, or to EOF if NULL. 0, or -1. */
@@ -314,26 +320,22 @@ static void test_events_unavailable_is_a_failure(void)
     CHECK_EQ_INT(log_count("JSON events unavailable"), 1);
 }
 
-/**
- * "Widths:" lines after the GOES_ON line, or 99 without it. A cycle already in
- * query_widths() when the output fails can still log one. Callers wait two
- * later cycles, so a switch-off that never happens logs two.
- */
+/** READ_ONE lines after the GOES_ON line, or -1 without it. */
 static int widths_after_goes_on(void)
 {
     const char *p = strstr(child.log, GOES_ON);
     int n = 0;
 
     if (!p) {
-        return 99;
+        return -1;
     }
-    for (; (p = strstr(p, "Widths:")) != NULL; p++) {
+    for (; (p = strstr(p, READ_ONE)) != NULL; p++) {
         n++;
     }
     return n;
 }
 
-static void test_json_asks_widths(void)
+static void test_json_run_logs_widths(void)
 {
     start("-j", OUT_PIPE);
     CHECK_EQ_INT(read_until(ANALYSIS), 0);
@@ -343,38 +345,69 @@ static void test_json_asks_widths(void)
     CHECK_EQ_INT(finish(), 0);
 }
 
-static void test_no_json_asks_no_widths(void)
+/** The cover= value on channel 40's first DEBUG line, or -1 if none appears. */
+static double cover_on_ch40(void)
 {
+    for (int i = 0; i < WAIT_MS / 10; i++) {
+        const char *p = strstr(read_log(), "(5200 MHz) [5G]");
+        double cover;
+
+        if (p && strchr(p, '\n') && (p = strstr(p, " cover=")) != NULL &&
+            sscanf(p, " cover=%lf", &cover) == 1) {
+            return cover;
+        }
+        poll(NULL, 0, 10);
+    }
+    return -1;
+}
+
+static void test_cover_load_same_with_and_without_json(void)
+{
+    double plain, json;
+
+    wide_ap = 1;
     start("-T0", OUT_PIPE);
-    CHECK_EQ_INT(wait_cycle_after("Application running"), 0);
+    plain = cover_on_ch40();
     kill(child.pid, SIGINT);
     CHECK_EQ_INT(finish(), 0);
-    CHECK_EQ_INT(log_count("Widths:"), 0);
+
+    wide_ap = 1;
+    start("-j", OUT_PIPE);
+    CHECK_EQ_INT(read_until(ANALYSIS), 0);
+    json = cover_on_ch40();
+    kill(child.pid, SIGINT);
+    CHECK_EQ_INT(read_until(NULL), 0);
+    CHECK_EQ_INT(finish(), 0);
+
+    CHECK(plain > 0.00005);                     /* prints as more than 0.0000 */
+    CHECK_NEAR(plain, json, 0);
 }
 
 /* --- -J: scans on without it ---------------------------------------------- */
 
 static void test_optional_full_disk_scans_on(void)
 {
+    wide_ap = 1;
     start("-J", OUT_FULL_DISK);
     CHECK_EQ_INT(wait_cycles_after(GOES_ON, 2), 0);
     kill(child.pid, SIGINT);
     CHECK_EQ_INT(finish(), 0);
     CHECK_EQ_INT(log_count(GOES_ON), 1);
-    CHECK(widths_after_goes_on() <= 1);
+    CHECK(widths_after_goes_on() >= 2);
 }
 
-static void test_optional_closed_reader_scans_on(void)
+static void test_bss_requests_continue_after_json_failure(void)
 {
+    wide_ap = 1;
     start("-J", OUT_PIPE);
     CHECK_EQ_INT(read_until(ANALYSIS), 0);
-    CHECK_EQ_INT(wait_log("Widths: 0 of 8 APs"), 0);   /* a healthy -J asks */
+    CHECK_EQ_INT(wait_log(READ_ONE), 0);
     close_reader();
     CHECK_EQ_INT(wait_cycles_after(GOES_ON, 2), 0);
     kill(child.pid, SIGINT);
     CHECK_EQ_INT(finish(), 0);
     CHECK_EQ_INT(log_count(GOES_ON), 1);
-    CHECK(widths_after_goes_on() <= 1);
+    CHECK(widths_after_goes_on() >= 2);
 }
 
 static void test_optional_error_during_shutdown_is_clean(void)
@@ -392,7 +425,7 @@ static void test_optional_events_unavailable_scans_on(void)
     CHECK_EQ_INT(read_until(NULL), 0);
     CHECK_EQ_INT(finish(), 0);
     CHECK_STR(child.buf, "");
-    CHECK_EQ_INT(log_count("Widths:"), 0);
+    CHECK(log_count("Widths:") > 0);
 }
 
 static void test_optional_keeps_a_real_failure(void)
@@ -419,10 +452,10 @@ int main(void)
     RUN_SHOWING_LOG(test_full_disk_is_a_failure);
     RUN_SHOWING_LOG(test_write_error_during_shutdown_is_a_failure);
     RUN_SHOWING_LOG(test_events_unavailable_is_a_failure);
-    RUN_SHOWING_LOG(test_json_asks_widths);
-    RUN_SHOWING_LOG(test_no_json_asks_no_widths);
+    RUN_SHOWING_LOG(test_json_run_logs_widths);
+    RUN_SHOWING_LOG(test_cover_load_same_with_and_without_json);
     RUN_SHOWING_LOG(test_optional_full_disk_scans_on);
-    RUN_SHOWING_LOG(test_optional_closed_reader_scans_on);
+    RUN_SHOWING_LOG(test_bss_requests_continue_after_json_failure);
     RUN_SHOWING_LOG(test_optional_error_during_shutdown_is_clean);
     RUN_SHOWING_LOG(test_optional_events_unavailable_scans_on);
     RUN_SHOWING_LOG(test_optional_keeps_a_real_failure);

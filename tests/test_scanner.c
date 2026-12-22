@@ -12,6 +12,7 @@
 #include "log_capture.h"
 #include "schedule.h"
 #include "test.h"
+#include "width_cache.h"
 #include "wifi_scanner.h"
 
 #include <pthread.h>
@@ -546,6 +547,9 @@ static void test_link_status_failure_still_publishes(void)
 #define LOAD   "0b05" "0300" "80" "0000"
 #define HEX_VHT80_LOAD SSID_IE VHT("01", "2a", "00") LOAD
 #define HEX_HT40       SSID_IE HT("01", "05")
+#define HEX_HT40_36    SSID_IE HT("24", "05")
+/* A short HT element (no width) and a load of 9 stations, 25% */
+#define HEX_LOAD_ONLY  SSID_IE "3d0124" "0b05" "0900" "40" "0000"
 
 static const char *const basic_bssids[8] = {
     "02:00:00:00:00:10", "02:00:00:00:00:20", "02:00:00:00:00:30",
@@ -593,13 +597,11 @@ static int bss_calls(void)
     return n;
 }
 
-/** One publish with the requests on. Returns the log. */
+/** One publish. Returns the log. */
 static const char *run_one_cycle(void)
 {
     log_capture_begin();
-    CHECK_EQ_INT(rig_start(0), 0);
-    wifi_scanner_set_width_queries(rig.scanner, 1);
-    rig_run();
+    CHECK_EQ_INT(rig_start(1), 0);
     CHECK_EQ_INT(wait_publish(3000), 0);
     rig_stop();
     return log_capture_end();
@@ -612,20 +614,6 @@ static void check_all_unknown(void)
         CHECK_EQ_INT(rig.buf.entries[i].ies.center_mhz, 0);
         CHECK_EQ_INT(rig.buf.entries[i].ies.has_load, 0);
     }
-}
-
-static void test_bss_off_by_default(void)
-{
-    script_ok();
-    script_bss_empty();
-    log_capture_begin();
-    CHECK_EQ_INT(rig_start(1), 0);
-    CHECK_EQ_INT(wait_publish(2000), 0);
-    rig_stop();
-    const char *log = log_capture_end();
-    CHECK_EQ_INT(bss_calls(), 0);
-    CHECK(!log_contains(log, "Widths:"));
-    check_all_unknown();
 }
 
 static void test_bss_widths_published(void)
@@ -708,7 +696,6 @@ static void test_bss_timeout_with_failed_reopen_stops_queries(void)
     fake_wpa_set_reply(cmd, -2, NULL);
     log_capture_begin();
     CHECK_EQ_INT(rig_start(0), 0);
-    wifi_scanner_set_width_queries(rig.scanner, 1);
     fake_wpa_fail_open_at(1);                 /* the reopen after the timeout */
     rig_run();
     CHECK_EQ_INT(wait_publish(3000), 0);
@@ -821,24 +808,6 @@ static void test_bss_fail_reply_stops_queries(void)
     CHECK(log_contains(log, "Width requests stopped after 1 of 8 APs: request refused"));
 }
 
-static void test_width_queries_turned_off_midrun(void)
-{
-    scan_buffer_t first;
-
-    script_ok();
-    script_bss_empty();
-    log_capture_begin();
-    CHECK_EQ_INT(rig_start(0), 0);
-    wifi_scanner_set_width_queries(rig.scanner, 1);
-    rig_run();
-    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
-    wifi_scanner_set_width_queries(rig.scanner, 0);
-    CHECK_EQ_INT(wait_next_publish(first.timestamp_ns, 3000, NULL), 0);
-    rig_stop();
-    (void)log_capture_end();
-    CHECK_EQ_INT(bss_calls(), 8);
-}
-
 static void test_bss_log_is_quiet(void)
 {
     char cmd[64];
@@ -853,6 +822,177 @@ static void test_bss_log_is_quiet(void)
     CHECK(!log_contains(log, HEX_VHT80_LOAD));
     CHECK(!log_contains(log, "02:00:00"));
     CHECK(!log_contains(log, "ERROR"));
+}
+
+/**
+ * Make SCAN_RESULTS fail and wait for a failed publish after @p after. Until
+ * resume_results() no cycle sends `BSS`, so the test can rescript the replies.
+ * @return The failed publish's timestamp_ns.
+ */
+static uint64_t hold_results(uint64_t after)
+{
+    scan_buffer_t snap;
+
+    fake_wpa_set_reply("SCAN_RESULTS", -1, NULL);
+    CHECK_EQ_INT(wait_publish_of(1, after, 3000, &snap), 0);
+    return snap.timestamp_ns;
+}
+
+static void resume_results(void)
+{
+    fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
+}
+
+static void test_failed_scan_does_not_age_cache(void)
+{
+    scan_buffer_t snap;
+    char          cmd[64];
+    uint64_t      after;
+
+    script_ok();
+    script_bss_empty();
+    script_bss_ie(6, HEX_VHT80_LOAD);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
+    CHECK_EQ_INT(snap.entries[6].ies.width_mhz, 80);
+    fake_wpa_set_reply("SCAN_RESULTS", -1, NULL);
+    after = snap.timestamp_ns;
+    for (int n = 0; n < WIDTH_CACHE_SCANS; n++) {
+        CHECK_EQ_INT(wait_publish_of(1, after, 3000, &snap), 0);
+        after = snap.timestamp_ns;
+    }
+    bss_cmd(cmd, sizeof(cmd), 6);
+    fake_wpa_set_reply(cmd, 0, "");
+    fake_wpa_set_reply_file("SCAN_RESULTS", "basic.txt");
+    CHECK_EQ_INT(wait_publish_of(0, after, 3000, &snap), 0);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(snap.entries[6].ies.width_mhz, 80);
+    CHECK_EQ_INT(snap.entries[6].ies.center_mhz, 5210);
+    CHECK_EQ_INT(snap.entries[6].ies.has_load, 0);
+}
+
+static void test_empty_scan_does_not_age_cache(void)
+{
+    scan_buffer_t snap;
+    char          cmd[64];
+    uint64_t      after;
+    int           empty = 0;
+
+    script_ok();
+    script_bss_empty();
+    script_bss_ie(6, HEX_VHT80_LOAD);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &snap), 0);
+    CHECK_EQ_INT(snap.entries[6].ies.width_mhz, 80);
+    fake_wpa_set_reply_file("SCAN_RESULTS", "empty.txt");
+    after = snap.timestamp_ns;
+    for (int tries = 0; empty <= WIDTH_CACHE_SCANS && tries < 12; tries++) {
+        if (wait_publish_of(0, after, 3000, &snap) != 0) {
+            break;
+        }
+        after = snap.timestamp_ns;
+        empty += snap.count == 0;
+    }
+    CHECK_EQ_INT(empty, WIDTH_CACHE_SCANS + 1);
+    bss_cmd(cmd, sizeof(cmd), 6);
+    fake_wpa_set_reply(cmd, 0, "");
+    resume_results();
+    for (int tries = 0; tries < 3; tries++) {
+        if (wait_publish_of(0, after, 3000, &snap) != 0 || snap.count != 0) {
+            break;
+        }
+        after = snap.timestamp_ns;
+    }
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(snap.count, 8);
+    CHECK_EQ_INT(snap.entries[6].ies.width_mhz, 80);
+    CHECK_EQ_INT(snap.entries[6].ies.center_mhz, 5210);
+    CHECK_EQ_INT(snap.entries[6].ies.has_load, 0);
+}
+
+static void test_cached_width_does_not_stop_requests(void)
+{
+    scan_buffer_t first, second;
+    char          cmd[64];
+
+    script_ok();
+    script_bss_empty();
+    script_bss_ie(6, HEX_VHT80_LOAD);
+    bss_cmd(cmd, sizeof(cmd), 6);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
+    uint64_t held = hold_results(first.timestamp_ns);
+    int calls_held = fake_wpa_call_count(cmd);
+    script_bss_ie(6, HEX_HT40_36);
+    resume_results();
+    CHECK_EQ_INT(wait_publish_of(0, held, 3000, &second), 0);
+    int calls_after = fake_wpa_call_count(cmd);
+    rig_stop();
+    (void)log_capture_end();
+    CHECK_EQ_INT(first.entries[6].ies.width_mhz, 80);
+    CHECK(calls_held >= 1);
+    CHECK(calls_after > calls_held);            /* asked with a width cached */
+    CHECK_EQ_INT(second.entries[6].ies.width_mhz, 40);
+    CHECK_EQ_INT(second.entries[6].ies.center_mhz, 5190);
+}
+
+static void test_budget_stop_uses_cache(void)
+{
+    scan_buffer_t first, second;
+
+    script_ok();
+    script_bss_empty();
+    script_bss_ie(6, HEX_VHT80_LOAD);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
+    uint64_t held = hold_results(first.timestamp_ns);
+    for (int i = 0; i < 8; i++) {
+        char cmd[64];
+
+        bss_cmd(cmd, sizeof(cmd), i);
+        fake_wpa_set_delay(cmd, 150);           /* 200 ms budget: AP 6 isn't asked */
+    }
+    resume_results();
+    CHECK_EQ_INT(wait_publish_of(0, held, 3000, &second), 0);
+    rig_stop();
+    const char *log = log_capture_end();
+    CHECK(log_contains(log, " of 8 APs: budget\n"));
+    CHECK(log_contains(log, "Widths: 0 of 8 APs"));   /* only a budget cycle reads none */
+    CHECK_EQ_INT(first.entries[6].ies.has_load, 1);
+    CHECK_EQ_INT(second.entries[6].ies.width_mhz, 80);
+    CHECK_EQ_INT(second.entries[6].ies.center_mhz, 5210);
+    CHECK_EQ_INT(second.entries[6].ies.has_load, 0);
+    CHECK_EQ_INT(second.entries[5].ies.width_mhz, 0);
+}
+
+static void test_load_without_width_keeps_cached_width(void)
+{
+    scan_buffer_t first, second;
+
+    script_ok();
+    script_bss_empty();
+    script_bss_ie(6, HEX_VHT80_LOAD);
+    log_capture_begin();
+    CHECK_EQ_INT(rig_start(1), 0);
+    CHECK_EQ_INT(wait_next_publish(0, 3000, &first), 0);
+    uint64_t held = hold_results(first.timestamp_ns);
+    script_bss_ie(6, HEX_LOAD_ONLY);
+    resume_results();
+    CHECK_EQ_INT(wait_publish_of(0, held, 3000, &second), 0);
+    rig_stop();
+    const char *log = log_capture_end();
+    CHECK_EQ_INT(second.entries[6].ies.width_mhz, 80);
+    CHECK_EQ_INT(second.entries[6].ies.center_mhz, 5210);
+    CHECK_EQ_INT(second.entries[6].ies.has_load, 1);
+    CHECK_EQ_INT(second.entries[6].ies.stations, 9);
+    CHECK_EQ_INT(second.entries[6].ies.utilization_pct, 25);
+    CHECK(log_contains(log, "Widths: 0 of 8 APs"));
 }
 
 static void test_init_fails_when_open_fails(void)
@@ -916,7 +1056,6 @@ int main(void)
     RUN(test_failed_reopen_recovers_next_request);
     RUN(test_link_not_connected_skips_signal_poll);
     RUN(test_link_status_failure_still_publishes);
-    RUN(test_bss_off_by_default);
     RUN(test_bss_widths_published);
     RUN(test_bss_unanswered_gives_unknown);
     RUN(test_bss_refusal_stops_queries);
@@ -928,8 +1067,12 @@ int main(void)
     RUN(test_signal_poll_failure_skips_widths);
     RUN(test_bss_full_buffer_reply_is_unknown);
     RUN(test_bss_fail_reply_stops_queries);
-    RUN(test_width_queries_turned_off_midrun);
     RUN(test_bss_log_is_quiet);
+    RUN(test_failed_scan_does_not_age_cache);
+    RUN(test_empty_scan_does_not_age_cache);
+    RUN(test_cached_width_does_not_stop_requests);
+    RUN(test_budget_stop_uses_cache);
+    RUN(test_load_without_width_keeps_cached_width);
     RUN(test_init_fails_when_open_fails);
     RUN(test_get_country);
     return test_finish();

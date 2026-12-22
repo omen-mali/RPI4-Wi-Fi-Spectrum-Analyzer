@@ -39,6 +39,7 @@ add_library(wsa_core STATIC
     src/channel_table.c
     src/ap_ies.c
     src/score_model.c
+    src/width_cache.c
     src/schedule.c
     src/channel_analyzer.c
     src/events.c

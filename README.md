@@ -196,10 +196,21 @@ scripts/host-test.sh clang asan      # [gcc|clang] [asan|tsan|none]
 python3 -m unittest discover -s tests/scripts   # the Python scripts, and the shell scripts against stubs
 ```
 
-On Linux the build runs natively and needs cmake, ninja and the compiler. On macOS the script re-runs
-itself in the linux/amd64 build image (`docker/Containerfile`, without the SDP). `tsan` needs native
-x86-64 Linux, so on a Mac leave it to the hosted CI ([why](docs/DESIGN.md#testing)). Each compiler and
-sanitizer pair builds in `build/host-<cc>-<san>/`.
+On Linux the build runs natively and needs cmake, ninja, the compiler and python3. On macOS the
+script re-runs itself in the linux/amd64 build image (`docker/Containerfile`, without the SDP). `tsan`
+needs native x86-64 Linux, so on a Mac leave it to the hosted CI ([why](docs/DESIGN.md#testing)).
+Each compiler and sanitizer pair builds in `build/host-<cc>-<san>/`.
+
+### Re-scoring a capture
+
+```bash
+scripts/rescore.sh tests/fixtures/jsonl/pi-widths.jsonl   # [--country CC] capture.jsonl
+```
+
+It runs each whole cycle of a `-j` capture through the analyzer's scoring (`tests/tools/rescore.c`)
+and prints each channel's score from the capture beside the re-scored one and its parts. A schema 1
+capture shows model 1 beside model 2. The exit status is 1 when no cycle is whole, or when a schema
+2 capture doesn't reproduce itself. Like `host-test.sh`, it runs in the build image on macOS.
 
 ### Hosted CI (GitHub Actions)
 
@@ -343,6 +354,7 @@ committing it.
 │   ├── qnx-build.sh                  Cross-compile in the container
 │   ├── deploy.sh                     Copy binary (+ libwpactrl) and launcher to the Pi
 │   ├── host-test.sh                  Build and run the host unit tests
+│   ├── build-container.sh            The build image setup host-test.sh and rescore.sh share
 │   ├── ci-local.sh                   QNX build + Pi smoke run, posted as commit statuses
 │   ├── ci-thresholds.env             Smoke-run pass limits
 │   ├── local-env.sh                  Loads local.env, validates setup values
@@ -350,6 +362,8 @@ committing it.
 │   ├── measure-remote.sh             The capture itself, run on the Pi
 │   ├── analyze-timing.py             Timing statistics from analyzer logs
 │   ├── smoke-check.py                Pass/fail verdict for a smoke-run log
+│   ├── rescore.sh                    Re-score a -j capture (builds the tool, runs rescore.py)
+│   ├── rescore.py                    A capture's scores beside the analyzer's, per cycle
 │   └── anonymize.py                  Anonymize captures before committing them as fixtures
 │
 ├── include/
@@ -380,7 +394,7 @@ committing it.
 │   ├── thread_manager.c              POSIX RT thread management
 │   └── logger.c                      Asynchronous ring-buffer logging
 │
-├── tests/                            Host unit tests, the fake libwpactrl, fixtures
+├── tests/                            Host unit tests, the fake libwpactrl, the re-score tool, fixtures
 └── README.md                         This file
 ```
 

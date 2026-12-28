@@ -6,6 +6,7 @@ standard validator still accepts the file.
 
 import ast
 import json
+import math
 import os
 import re
 
@@ -253,6 +254,26 @@ def frozen_problems(old, new):
 
 def parse_line(line):
     return json.loads(line, object_pairs_hook=unique_keys, parse_constant=not_json)
+
+
+def non_finite(e):
+    """The keys of event e whose value is an infinite or NaN number."""
+    return [k for k, v in e.items() if type(v) is float and not math.isfinite(v)]
+
+
+def parse_capture(name, lines):
+    """A capture's events, parsed strictly: a bad line raises with its file and line."""
+    events = []
+    for n, line in enumerate(lines, 1):
+        try:
+            event = parse_line(line)
+        except ValueError as e:
+            raise ValueError("%s:%d: %s" % (name, n, e)) from None
+        bad = non_finite(event) if isinstance(event, dict) else []
+        if bad:
+            raise ValueError("%s:%d: %s isn't a finite number" % (name, n, ", ".join(bad)))
+        events.append(event)
+    return events
 
 
 def compared(lines, number):

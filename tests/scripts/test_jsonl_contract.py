@@ -8,7 +8,8 @@ import re
 import tempfile
 import unittest
 
-from jsonl_schema import fits, key_table, load, load_number, parse_line, required, schema_number
+from jsonl_schema import (fits, key_table, load, load_number, non_finite, parse_capture, parse_line,
+                         required, schema_number)
 from test_anonymize import ANON_MAC_RE
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -83,11 +84,6 @@ def channel_value_problems(e):
         out.append("penalty %r doesn't go with penalty_reason %r" % (e["penalty"], reason))
     out += ["%s %r is negative" % (k, e[k]) for k in CHANNEL_COUNTS if e[k] < 0]
     return out
-
-
-def non_finite(e):
-    """The keys of event e whose value is an infinite or NaN number."""
-    return [k for k, v in e.items() if type(v) is float and not math.isfinite(v)]
 
 
 def event_problems(e, version=None, schema=SCHEMA):
@@ -237,21 +233,6 @@ def rebuild_problems(events, constants=None):
         if abs(e["score"] - want) > 0.1:
             out.append("line %d: score %r, the loads give %.2f" % (n, e["score"], want))
     return out
-
-
-def parse_capture(name, lines):
-    """A capture's events, parsed strictly: a bad line raises with its file and line."""
-    events = []
-    for n, line in enumerate(lines, 1):
-        try:
-            event = parse_line(line)
-        except ValueError as e:
-            raise ValueError("%s:%d: %s" % (name, n, e)) from None
-        bad = non_finite(event) if isinstance(event, dict) else []
-        if bad:
-            raise ValueError("%s:%d: %s isn't a finite number" % (name, n, ", ".join(bad)))
-        events.append(event)
-    return events
 
 
 def load_all(paths=CAPTURES):

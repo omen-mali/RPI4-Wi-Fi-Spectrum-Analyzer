@@ -13,6 +13,8 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
   these channels, so they are never recommended.
 - `-j` `start` and `channel` events carry the parts of each score, so a reader can rebuild it
   (`docs/JSON-OUTPUT.md`). `docs/jsonl.schema-1.json` keeps schema 1 for 2.x captures.
+- `scripts/rescore.sh` re-scores a `-j` capture's cycles with the analyzer's scoring and prints
+  them beside the capture's own scores, so a 2.x capture shows model 1 beside model 2.
 
 ### Changed
 - **Breaking:** A channel's score counts each radio that reaches it by its signal there and by

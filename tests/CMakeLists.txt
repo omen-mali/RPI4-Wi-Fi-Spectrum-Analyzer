@@ -78,3 +78,12 @@ set_tests_properties(test_main PROPERTIES TIMEOUT 120)
 wsa_add_test(test_logger_level ${CMAKE_SOURCE_DIR}/src/logger.c)
 target_compile_definitions(test_logger_level PRIVATE LOG_MIN_LEVEL=LOG_WARN)
 
+# The re-score tool that scripts/rescore.py feeds.
+add_executable(wsa_rescore tools/rescore.c)
+target_link_libraries(wsa_rescore PRIVATE wsa_core)
+add_test(NAME test_rescore
+         COMMAND python3 -m unittest test_rescore
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/scripts)
+set_tests_properties(test_rescore PROPERTIES ENVIRONMENT
+    "WSA_RESCORE=$<TARGET_FILE:wsa_rescore>;WSA_RESCORE_REQUIRED=1;PYTHONDONTWRITEBYTECODE=1")
+

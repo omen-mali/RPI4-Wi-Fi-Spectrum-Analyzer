@@ -35,7 +35,7 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json) for schema 2, and
 - If the reader goes away, `-j` shuts down cleanly at its next write, with exit status 0. Every cycle
   writes something once its scan completes or fails. That's usually within a period, but a slow scan
   takes longer: when its results event never comes, it fails 30 s after the scan request was accepted.
-- Any other write error (a full disk, say) also stops `-j`, with a failure status, even when only the
+- Any other write error (e.g. a full disk) also stops `-j`, with a failure status, even when only the
   lines written during shutdown are lost.
 - With `-J`, both cases end the JSON output for the rest of the run. Scanning and logging go on, and
   the exit status is the one a run without JSON would give. Use `-j` when the reader owns the
@@ -72,15 +72,14 @@ null means unknown, not that the AP advertises none. The exception is a width re
 cycle reads none for an AP, `width` and `center` take the last ones read for its BSSID and
 frequency, if that reading is at most 6 scans old, counting only scans that found an AP. No key
 marks such a value. `stations` and `utilization` are never carried over. The analyzer asks at most
-once per AP and cycle. The scores use `width` and `center`, per radio: APs on one frequency in one
-BSSID block count as one radio, which takes the width of its strongest AP that has one, and 20 MHz
-when none has. `stations` and `utilization` are not used. Schema 1 streams from releases before
-2.1.0 don't have the four keys at all.
+once per AP and cycle. The scores use `width` and `center` per radio
+([SCORING.md](SCORING.md#1-radios)). `stations` and `utilization` are not used. Schema 1 streams
+from releases before 2.1.0 don't have the four keys at all.
 
-A `channel` line's score can be rebuilt from its loads and the `start` line's constants:
-`load = same_load + cover_load + overlap_factor * overlap_load`, then
-`score = max(0, 100 / (1 + load / half_load) - penalty)`. The loads are rounded, so the result is
-within 0.1 of `score`.
+A `channel` line's score can be rebuilt from its loads and `penalty` and the `start` line's
+`overlap_factor` and `half_load`, with the [score formula](SCORING.md#5-the-score). The loads are
+rounded, so the result is within 0.1 of `score`. [SCORING.md](SCORING.md#rebuilding-a-score) has a
+worked line, and says what the parts mean under [Its group](SCORING.md#4-its-group).
 
 `same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
 block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block

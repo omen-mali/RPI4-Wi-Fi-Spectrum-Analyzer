@@ -2,8 +2,9 @@
 
 Why the analyzer, its tests and its CI are built the way they are. The [README](../README.md) says
 what they do and how to run them, the [CHANGELOG](../CHANGELOG.md) what changed in each release,
-[QNX-TARGET.md](QNX-TARGET.md) what the QNX image they run on does, and [PLATFORM.md](PLATFORM.md)
-the hardware, QNX and Wi-Fi background the code relies on.
+[SCORING.md](SCORING.md) how a channel is scored and why, [QNX-TARGET.md](QNX-TARGET.md) what the
+QNX image they run on does, and [PLATFORM.md](PLATFORM.md) the hardware, QNX and Wi-Fi background
+the code relies on.
 
 ## Runtime
 

@@ -14,6 +14,8 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- channel_analyzer.c   Scores channels, picks optimal (SCHED_RR thread)
   |     |
+  |     +-- score_model.c  Radios -> each channel's load -> score
+  |     |
   |     +-- regdomain.c    Country (-c, default CA) -> legal channels
   |
   +-- thread_manager.c     POSIX thread creation with RT scheduling attributes
@@ -29,6 +31,7 @@ The scanner hands each scan to the analyzer through a shared `scan_buffer_t`, gu
 priority-inheriting mutex and a condition variable.
 
 Why it's built this way (schedule, logger, priorities, tests and CI) is in [docs/DESIGN.md](docs/DESIGN.md).
+How a channel is scored is in [docs/SCORING.md](docs/SCORING.md).
 
 ## Prerequisites
 
@@ -273,6 +276,7 @@ upgrading asks of you, not how big the change was. What it protects:
 
 - the app's options, defaults, regulatory tables and log line format
 - the [`-j` event format](docs/JSON-OUTPUT.md#changes)
+- what the [channel score](docs/SCORING.md#changes) measures
 - the documented scripts: their names, options, `local.env` keys and release asset names
 - what the target needs: QNX version, `/boot` settings, root abilities
 
@@ -345,9 +349,11 @@ committing it.
 ├── docs/
 │   ├── DESIGN.md                     Why it's built this way
 │   ├── JSON-OUTPUT.md                The -j event format (the contract with UIs)
+│   ├── jsonl.schema-1.json           Schema 1, the -j format of 2.x, for older captures
 │   ├── jsonl.schema.json             The -j format as JSON Schema
 │   ├── PLATFORM.md                   Hardware, wpa_supplicant, QNX and Wi-Fi background
-│   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
+│   ├── QNX-TARGET.md                 Quirks of the QNX Quick Start image
+│   └── SCORING.md                    How a channel is scored
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
 ├── scripts/
@@ -370,6 +376,7 @@ committing it.
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
+│   ├── score_model.h                 Score model: radios, loads, score
 │   ├── ap_ies.h                      AP width and load from BSS elements
 │   ├── width_cache.h                 Last AP widths, for scans that miss them
 │   ├── events.h                      JSON event lines for -j
@@ -384,6 +391,7 @@ committing it.
 │   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
+│   ├── score_model.c                 Radios, their load on a channel, the score
 │   ├── ap_ies.c                      BSS reply elements to width, center, load
 │   ├── width_cache.c                 Reuse of recent AP widths
 │   ├── events.c                      JSON event lines for -j
@@ -412,7 +420,7 @@ committing it.
 
 ## Extending the Project
 
-- **Scoring with channel widths**: Score bonded channels by their combined interference. The widths are reported in `-j` already.
+- **Width recommendation**: Recommend a width, or a wide channel, on each band, not only a 20 MHz channel (#46).
 - **On-device display**: Show channel use live with QNX Screen or ncurses. For a UI elsewhere, read the `-j` events.
 - **System log**: Send the log to QNX slogger2 instead of stderr, so it persists.
 - **Network or IPC interface**: Serve results from a QNX resource manager or a small HTTP server.

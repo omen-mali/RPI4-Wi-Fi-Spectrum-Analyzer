@@ -118,9 +118,11 @@ typedef struct {
 /** Why a channel is held back from the recommendation. */
 typedef enum {
     PICK_RULE_NONE       = 0,
-    PICK_RULE_RADAR      = 1,   /**< A 5 GHz DFS channel */
+    PICK_RULE_RADAR      = 1,   /**< A 5 GHz DFS channel, or one whose block holds one */
     PICK_RULE_NOT_1_6_11 = 2    /**< A 2.4 GHz channel other than 1, 6 and 11 */
 } pick_rule_t;
+
+#define WIDE_NONE (-1)
 
 typedef struct {
     uint8_t  channel_number;
@@ -132,6 +134,8 @@ typedef struct {
     int8_t   max_signal_dbm;
 
     int32_t  score_tenths;      /**< Higher is better: what is ranked and printed */
+    int32_t  wide_tenths;       /**< The block's lowest score at width_5ghz, WIDE_NONE when the
+                                     channel can't host it. On 2.4 GHz the score */
     uint8_t  pick_rule;         /**< pick_rule_t */
 
     /** Radios in each group, and their weights' sum over SCORE_SPAN. */
@@ -146,7 +150,13 @@ typedef struct {
     uint8_t best_channel_2_4ghz;  /**< 0: no candidate */
     uint8_t best_channel_5ghz;    /**< 0: no candidate */
     int32_t best_tenths_2_4ghz;
-    int32_t best_tenths_5ghz;
+    int32_t best_tenths_5ghz;     /**< The 5 GHz pick's wide_tenths */
+
+    uint16_t width_5ghz;          /**< The width the 5 GHz pick hosts: 20, 40, 80 or 160 */
+    uint8_t  width_5ghz_assumed;  /**< The matched width wasn't read from the router's radio */
+    uint8_t  radar_5ghz;          /**< Radar candidates could be picked */
+    uint8_t  radar_channel_5ghz;  /**< The best radar candidate, 0: none */
+    int32_t  radar_tenths_5ghz;
 } analysis_result_t;
 
 /* =========================================================================

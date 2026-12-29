@@ -38,4 +38,4 @@
 {"schema":2,"type":"channel","cycle":3,"ch":157,"freq":5785,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":100.0,"pick_rule":null,"same_radios":0,"cover_radios":0,"overlap_radios":0,"same_load":0.0000,"cover_load":0.0000,"overlap_load":0.0000}
 {"schema":2,"type":"channel","cycle":3,"ch":161,"freq":5805,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":100.0,"pick_rule":null,"same_radios":0,"cover_radios":0,"overlap_radios":0,"same_load":0.0000,"cover_load":0.0000,"overlap_load":0.0000}
 {"schema":2,"type":"channel","cycle":3,"ch":165,"freq":5825,"band":"5","aps":0,"avg_dbm":null,"max_dbm":null,"score":100.0,"pick_rule":null,"same_radios":0,"cover_radios":0,"overlap_radios":0,"same_load":0.0000,"cover_load":0.0000,"overlap_load":0.0000}
-{"schema":2,"type":"analysis","cycle":3,"best_24_ch":1,"best_24_score":58.3,"best_5_ch":48,"best_5_score":100.0,"excluded_bssid":null,"excluded_aps":0}
+{"schema":2,"type":"analysis","cycle":3,"best_24_ch":1,"best_24_score":58.3,"best_5_ch":149,"best_5_score":100.0,"excluded_bssid":null,"excluded_aps":0}

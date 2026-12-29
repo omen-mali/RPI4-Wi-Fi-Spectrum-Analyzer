@@ -1,9 +1,9 @@
 /**
  * @file channel_analyzer.c
- * @brief Channel scoring with score_model.h. Higher is better.
+ * @brief Channel scoring and selection. Higher scores are better.
  *
- * Only 20 MHz channels are scored. Wider ones would need the combined
- * interference of their bonded channels.
+ * Each 20 MHz channel is scored alone. A wider block is rated by the lowest
+ * score among its channels (wide_tenths).
  */
 
 #include "channel_analyzer.h"
@@ -14,6 +14,7 @@
 #include "scan_parse.h"
 #include "score_model.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -130,15 +131,16 @@ void channel_analyzer_analyze(const regdomain_t *regdomain,
                               const scan_buffer_t *scan,
                               analysis_result_t *out)
 {
-    score_radio_t radios[MAX_SCAN_RESULTS];
-    const size_t  radio_count = score_group_radios(scan, radios, MAX_SCAN_RESULTS);
+    score_radio_t      radios[MAX_SCAN_RESULTS];
+    const size_t       radio_count = score_group_radios(scan, radios, MAX_SCAN_RESULTS);
+    const pick_width_t width = pick_router_width(scan);
 
     memset(out, 0, sizeof(*out));
     compute_channel_metrics(regdomain, scan, out->channels, &out->channel_count);
     for (size_t i = 0; i < out->channel_count; i++) {
         score_channel(&out->channels[i], radios, radio_count);
     }
-    channel_pick(out);
+    channel_pick(out, &width, radios, radio_count);
 }
 
 channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
@@ -184,6 +186,40 @@ channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
 
     LOG_INF("Channel analyzer initialized");
     return analyzer;
+}
+
+static void log_analysis(const analysis_result_t *r)
+{
+    char radar[48] = "";
+
+    if (r->radar_channel_5ghz != 0 && r->radar_channel_5ghz != r->best_channel_5ghz) {
+        snprintf(radar, sizeof(radar), ", radar ch%u (score=%.1f)", r->radar_channel_5ghz,
+                 (double)r->radar_tenths_5ghz / TENTHS);
+    }
+    LOG_INF("Analysis complete: Best 2.4GHz=ch%u (score=%.1f), "
+            "Best 5GHz=ch%u at %u MHz%s (score=%.1f)%s",
+            r->best_channel_2_4ghz, (double)r->best_tenths_2_4ghz / TENTHS,
+            r->best_channel_5ghz, r->width_5ghz, r->width_5ghz_assumed ? " assumed" : "",
+            (double)r->best_tenths_5ghz / TENTHS, radar);
+}
+
+static void log_channels(const analysis_result_t *r)
+{
+    for (size_t i = 0; i < r->channel_count; i++) {
+        const channel_metric_t *m = &r->channels[i];
+        char                    wide[16] = "-";
+
+        if (m->wide_tenths != WIDE_NONE) {
+            snprintf(wide, sizeof(wide), "%.1f", (double)m->wide_tenths / TENTHS);
+        }
+        LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, same=%.4f cover=%.4f "
+                "overlap=%.4f, score=%.1f, wide=%s",
+                m->channel_number, m->freq_mhz,
+                m->band == BAND_2_4_GHZ ? "2.4G" : "5G",
+                m->ap_count, m->avg_signal_dbm,
+                (double)m->same_n / SCORE_SPAN, (double)m->cover_n / SCORE_SPAN,
+                (double)m->overlap_n / SCORE_SPAN, (double)m->score_tenths / TENTHS, wide);
+    }
 }
 
 static void unlock_mutex(void *mutex)
@@ -237,24 +273,9 @@ void *channel_analyzer_run(void *arg)
         analyzer->has_result = 1;
         pthread_mutex_unlock(&analyzer->result_mutex);
 
-        LOG_INF("Analysis complete: Best 2.4GHz=ch%u (score=%.1f), "
-                "Best 5GHz=ch%u (score=%.1f)",
-                result.best_channel_2_4ghz, (double)result.best_tenths_2_4ghz / TENTHS,
-                result.best_channel_5ghz, (double)result.best_tenths_5ghz / TENTHS);
-
+        log_analysis(&result);
         events_cycle(&local_copy, skipped, &result);
-
-        for (size_t i = 0; i < result.channel_count; i++) {
-            const channel_metric_t *m = &result.channels[i];
-
-            LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, same=%.4f cover=%.4f "
-                    "overlap=%.4f, score=%.1f",
-                    m->channel_number, m->freq_mhz,
-                    m->band == BAND_2_4_GHZ ? "2.4G" : "5G",
-                    m->ap_count, m->avg_signal_dbm,
-                    (double)m->same_n / SCORE_SPAN, (double)m->cover_n / SCORE_SPAN,
-                    (double)m->overlap_n / SCORE_SPAN, (double)m->score_tenths / TENTHS);
-        }
+        log_channels(&result);
     }
 
     LOG_INF("Analyzer thread exiting");

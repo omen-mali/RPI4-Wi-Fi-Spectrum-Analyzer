@@ -110,16 +110,239 @@ static void build_basic_scan(scan_buffer_t *s)
     add_ap(s, 149, 5745, -72, BAND_5_GHZ);
 }
 
-static void test_empty_scan_picks_first_clear_channels(void)
+typedef struct {
+    uint8_t  ch;
+    int32_t  tenths;
+    uint16_t width;
+    int      assumed, radar;    /* radar: radar channels may be picked */
+    uint8_t  radar_ch;
+    int32_t  radar_tenths;
+} pick_5_t;
+
+static void check_pick_5(const analysis_result_t *r, pick_5_t want)
+{
+    CHECK_EQ_INT(r->best_channel_5ghz, want.ch);
+    CHECK_EQ_INT(r->best_tenths_5ghz, want.tenths);
+    CHECK_EQ_INT(r->width_5ghz, want.width);
+    CHECK_EQ_INT(r->width_5ghz_assumed, want.assumed);
+    CHECK_EQ_INT(r->radar_5ghz, want.radar);
+    CHECK_EQ_INT(r->radar_channel_5ghz, want.radar_ch);
+    CHECK_EQ_INT(r->radar_tenths_5ghz, want.radar_tenths);
+}
+
+static void test_empty_scan_picks(void)
 {
     scan_buffer_t s;
     analysis_result_t r;
     memset(&s, 0, sizeof(s));
-    channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
+    analyze_ca(&s, &r);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
-    CHECK_EQ_INT(r.best_channel_5ghz, 36);
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 1000);
-    CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
+    check_pick_5(&r, (pick_5_t){ 36, 1000, 80, 1, 0, 52, 1000 });
+    CHECK_EQ_INT(metric(&r, 165)->wide_tenths, WIDE_NONE);
+    CHECK_EQ_INT(metric(&r, 116)->wide_tenths, WIDE_NONE);
+}
+
+static void test_best_20mhz_cannot_host(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_ap(&s, 44, 5220, -65, BAND_5_GHZ);
+    add_ap(&s, 157, 5785, -75, BAND_5_GHZ);
+    add_ap(&s, 1, 2412, -85, BAND_2_4_GHZ);
+    add_ap(&s, 6, 2437, -85, BAND_2_4_GHZ);
+    add_ap(&s, 11, 2462, -85, BAND_2_4_GHZ);
+    analyze_ca(&s, &r);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 894);
+    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 933);
+    check_pick_5(&r, (pick_5_t){ 149, 737, 80, 1, 0, 52, 1000 });
+    CHECK_EQ_INT(metric(&r, 165)->score_tenths, 1000);
+    CHECK_EQ_INT(metric(&r, 165)->wide_tenths, WIDE_NONE);
+}
+
+static void test_neighbours_secondary_passed_over(void)
+{
+    static const struct { uint8_t ch; int32_t tenths; } want[] = {
+        { 36, 689 }, { 40, 750 }, { 44, 677 }, { 48, 750 },
+    };
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_wide_ap(&s, 36, 5180, -85, 80, 5210);
+    add_wide_ap(&s, 44, 5220, -70, 80, 5210);
+    add_ap(&s, 157, 5785, -50, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 36, 677, 80, 1, 0, 52, 1000 });
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        CHECK_EQ_INT(metric(&r, want[i].ch)->score_tenths, want[i].tenths);
+        CHECK_EQ_INT(metric(&r, want[i].ch)->wide_tenths, 677);
+    }
+}
+
+static void test_one_wide_neighbour_picks_44(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_wide_ap(&s, 36, 5180, -70, 80, 5210);
+    add_ap(&s, 157, 5785, -50, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 44, 677, 80, 1, 0, 52, 1000 });
+    CHECK_EQ_INT(metric(&r, 36)->score_tenths, 677);
+    for (uint8_t ch = 40; ch <= 48; ch += 4) {
+        CHECK_EQ_INT(metric(&r, ch)->score_tenths, 750);
+    }
+}
+
+#define ROUTER "02:00:00:00:0a:10"
+
+/** An entry of the connected router, BSSID ROUTER with its last digit set to @p last. */
+static void add_router_ap(scan_buffer_t *s, char last, uint16_t freq, int8_t dbm,
+                          uint16_t width, uint16_t center)
+{
+    add_wide_ap(s, scan_freq_to_channel(freq), freq, dbm, width, center);
+    snprintf(s->entries[s->count - 1].bssid, BSSID_STR_LEN, "02:00:00:00:0a:1%c", last);
+}
+
+static void connect_to(scan_buffer_t *s, const char *bssid, uint16_t freq);
+
+static void build_radar_beside(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    connect_to(s, ROUTER, 5745);
+    add_router_ap(s, '0', 5745, -45, 80, 5775);
+    add_ap(s, 36, 5180, -70, BAND_5_GHZ);
+    add_ap(s, 52, 5260, -60, BAND_5_GHZ);
+    add_ap(s, 157, 5785, -65, BAND_5_GHZ);
+}
+
+static void build_router_on_radar(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    connect_to(s, ROUTER, 5260);
+    add_router_ap(s, '0', 5260, -45, 80, 5290);
+    add_ap(s, 36, 5180, -60, BAND_5_GHZ);
+    add_ap(s, 157, 5785, -60, BAND_5_GHZ);
+}
+
+static void build_router_at_40(scan_buffer_t *s, int with_5ghz)
+{
+    memset(s, 0, sizeof(*s));
+    connect_to(s, ROUTER, 2437);
+    add_router_ap(s, '0', 2437, -40, 0, 0);
+    if (with_5ghz) {
+        add_router_ap(s, '1', 5180, -50, 40, 5190);
+    }
+    add_ap(s, 40, 5200, -60, BAND_5_GHZ);
+}
+
+static void test_radar_pick_beside_the_pick(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_radar_beside(&s);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 40, 677, 80, 0, 0, 100, 1000 });
+}
+
+static void test_router_on_radar_may_stay(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_router_on_radar(&s);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 52, 1000, 80, 0, 1, 52, 1000 });
+}
+
+static void test_router_at_40mhz(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_router_at_40(&s, 1);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 44, 1000, 40, 0, 0, 52, 1000 });
+    CHECK_EQ_INT(metric(&r, 36)->wide_tenths, 583);
+    CHECK_EQ_INT(metric(&r, 40)->wide_tenths, 583);
+}
+
+static void test_router_at_20mhz(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    connect_to(&s, ROUTER, 5745);
+    add_router_ap(&s, '0', 5745, -45, 20, 5745);
+    add_ap(&s, 44, 5220, -60, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 36, 1000, 20, 0, 0, 52, 1000 });
+    CHECK_EQ_INT(metric(&r, 165)->wide_tenths, 1000);
+}
+
+static void test_router_at_160mhz(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    connect_to(&s, ROUTER, 5180);
+    add_router_ap(&s, '0', 5180, -45, 160, 5250);
+    add_ap(&s, 44, 5220, -60, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 36, 583, 160, 0, 1, 36, 583 });
+    CHECK_EQ_INT(metric(&r, 100)->wide_tenths, WIDE_NONE);
+    CHECK_EQ_INT(metric(&r, 149)->wide_tenths, WIDE_NONE);
+    CHECK_EQ_INT(metric(&r, 132)->wide_tenths, WIDE_NONE);
+}
+
+static void test_router_at_160mhz_lowest_is_the_last(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    connect_to(&s, ROUTER, 5180);
+    add_router_ap(&s, '0', 5180, -45, 160, 5250);
+    add_ap(&s, 64, 5320, -60, BAND_5_GHZ);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 36, 583, 160, 0, 1, 36, 583 });
+}
+
+static void test_weak_neighbour_marks_its_secondary(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_wide_ap(&s, 40, 5200, -90, 40, 5190);
+    analyze_ca(&s, &r);
+    CHECK_EQ_INT(metric(&r, 36)->score_tenths, 1000);
+    check_pick_5(&r, (pick_5_t){ 40, 1000, 80, 1, 0, 52, 1000 });
+}
+
+static void test_only_a_wide_neighbour_marks_a_secondary(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    add_wide_ap(&s, 40, 5200, -90, 20, 5200);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 36, 1000, 80, 1, 0, 52, 1000 });
+
+    s.entries[0].ies.width_mhz  = 160;
+    s.entries[0].ies.center_mhz = 5250;
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 40, 1000, 80, 1, 0, 52, 1000 });
+}
+
+static void test_router_seen_then_unseen(void)
+{
+    scan_buffer_t s;
+    analysis_result_t r;
+    build_router_at_40(&s, 1);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 44, 1000, 40, 0, 0, 52, 1000 });
+    build_router_at_40(&s, 0);
+    analyze_ca(&s, &r);
+    check_pick_5(&r, (pick_5_t){ 149, 1000, 80, 1, 0, 52, 1000 });
 }
 
 static void test_scores_ignore_pick_rules(void)
@@ -354,7 +577,7 @@ static const char *tenths_text(int32_t t)
 
 /*
  * 2.4 GHz: 237 over 2 * SCORE_SPAN on 1 (26.168) and 236 on 6 (26.25, half-way),
- * every other channel lower. On 5 GHz, DFS channel 52 outscores the best pickable channel, 36.
+ * every other channel lower. On 5 GHz, DFS channel 52 outscores 36, the best channel without radar.
  */
 static void build_rank_scan(scan_buffer_t *s)
 {
@@ -414,9 +637,9 @@ static void test_scores_rank_as_printed(void)
     CHECK_EQ_INT(metric(&r, 52)->score_tenths, 312);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 6);
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 263);
-    CHECK_EQ_INT(r.best_channel_5ghz, 36);
-    CHECK_EQ_INT(r.best_tenths_5ghz, 262);
-    CHECK_EQ_INT(r.best_tenths_5ghz, metric(&r, 36)->score_tenths);
+    CHECK_EQ_INT(r.best_channel_5ghz, 149);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 259);
+    CHECK_EQ_INT(r.best_tenths_5ghz, metric(&r, 149)->wide_tenths);
     CHECK_EQ_INT(metric(&r, 136)->cover_radios, 4);
     CHECK_EQ_INT(metric(&r, 104)->cover_radios, 4);
 
@@ -429,7 +652,7 @@ static void test_scores_rank_as_printed(void)
                   tenths_text(r.channels[i].score_tenths));
     }
     CHECK(strstr(text, "\"best_24_ch\":6,\"best_24_score\":26.3,"
-                       "\"best_5_ch\":36,\"best_5_score\":26.2,") != NULL);
+                       "\"best_5_ch\":149,\"best_5_score\":25.9,") != NULL);
 
     build_tenths_tie_scan(&s);
     analyze_ca(&s, &r);
@@ -1087,27 +1310,63 @@ static void test_failed_cycle_emits_scan_failed(void)
     CHECK_EQ_INT(analyses, 2);                 /* the failed cycle isn't analyzed */
 }
 
-static void test_logs_print_tenths(void)
+static const char *log_of_cycle(void (*build)(scan_buffer_t *))
 {
-    const char *log;
-
     if (arig_start() != 0) {
-        return;
+        return "";
     }
     pthread_mutex_lock(&arig.mutex);            /* the thread reads timestamp_ns */
-    build_rank_scan(&arig.buf);
+    build(&arig.buf);
     pthread_mutex_unlock(&arig.mutex);
     arig_publish(1000000, 0, 0, NULL);
     CHECK(arig_wait_type("analysis", 1) != NULL);
-    log = arig_stop();
+    return arig_stop();
+}
+
+static void test_logs_print_tenths(void)
+{
+    const char *log = log_of_cycle(build_rank_scan);
+
     CHECK(strstr(log, "Best 2.4GHz=ch6 (score=26.3)") != NULL);
-    CHECK(strstr(log, "Best 5GHz=ch36 (score=26.2)") != NULL);
+    CHECK(strstr(log, "Best 5GHz=ch149 at 80 MHz assumed (score=25.9), radar ch100 (score=25.9)") != NULL);
     CHECK(strstr(line_of(log, "Ch   6 (2437 MHz) [2.4G]: "),
                  "same=3.9333 cover=0.0000 overlap=0.0000, score=26.3") != NULL);
     CHECK(strstr(line_of(log, "Ch   1 (2412 MHz) [2.4G]: "),
                  "same=3.9000 cover=0.0000 overlap=0.0333, score=26.2") != NULL);
     CHECK(strstr(line_of(log, "Ch 104 (5520 MHz) [5G]: "),
                  "same=0.0000 cover=4.0000 overlap=0.0000, score=25.9") != NULL);
+    CHECK(strstr(line_of(log, "Ch   6 (2437 MHz) [2.4G]: "), "score=26.3, wide=26.3") != NULL);
+    CHECK(strstr(line_of(log, "Ch 165 (5825 MHz) [5G]: "), ", wide=-") != NULL);
+}
+
+static void build_router_unseen(scan_buffer_t *s)
+{
+    build_router_at_40(s, 0);
+}
+
+static void build_router_at_40mhz(scan_buffer_t *s)
+{
+    build_router_at_40(s, 1);
+}
+
+static void test_log_shows_the_used_width_and_wide(void)
+{
+    const char *log = log_of_cycle(build_router_at_40mhz);
+
+    CHECK(strstr(log, "Best 5GHz=ch44 at 40 MHz (score=100.0), radar ch52 (score=100.0)") != NULL);
+    CHECK(strstr(line_of(log, "Ch  36 (5180 MHz) [5G]: "), "score=100.0, wide=58.3") != NULL);
+}
+
+static void test_log_names_the_width_and_radar(void)
+{
+    CHECK(strstr(log_of_cycle(build_radar_beside),
+                 "Best 5GHz=ch40 at 80 MHz (score=67.7), radar ch100 (score=100.0)") != NULL);
+    CHECK(strstr(log_of_cycle(build_router_unseen), "at 80 MHz assumed (score=") != NULL);
+
+    const char *log = log_of_cycle(build_router_on_radar);
+
+    CHECK(strstr(log, "Best 5GHz=ch52 at 80 MHz (score=100.0)") != NULL);
+    CHECK(strstr(log, ", radar") == NULL);
 }
 
 static void test_floor_level_counts_no_radio(void)
@@ -1140,9 +1399,9 @@ static void test_golden_basic_scan(void)
     channel_analyzer_analyze(regdomain_lookup("CA", NULL), &s, &r);
 
     CHECK_EQ_INT(r.best_channel_2_4ghz, 11);
-    CHECK_EQ_INT(r.best_channel_5ghz, 40);
+    CHECK_EQ_INT(r.best_channel_5ghz, 153);
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 627);
-    CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 700);
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
         CHECK_EQ_INT(metric(&r, want[i].ch)->score_tenths, want[i].tenths);
     }
@@ -1151,7 +1410,19 @@ static void test_golden_basic_scan(void)
 
 int main(void)
 {
-    RUN(test_empty_scan_picks_first_clear_channels);
+    RUN(test_empty_scan_picks);
+    RUN(test_best_20mhz_cannot_host);
+    RUN(test_neighbours_secondary_passed_over);
+    RUN(test_one_wide_neighbour_picks_44);
+    RUN(test_radar_pick_beside_the_pick);
+    RUN(test_router_on_radar_may_stay);
+    RUN(test_router_at_40mhz);
+    RUN(test_router_at_20mhz);
+    RUN(test_router_at_160mhz);
+    RUN(test_router_at_160mhz_lowest_is_the_last);
+    RUN(test_router_seen_then_unseen);
+    RUN(test_weak_neighbour_marks_its_secondary);
+    RUN(test_only_a_wide_neighbour_marks_a_secondary);
     RUN(test_scores_ignore_pick_rules);
     RUN(test_five_radios_on_36);
     RUN(test_adjacent_5ghz_tail);
@@ -1188,5 +1459,7 @@ int main(void)
     RUN(test_missed_publish_keeps_its_overruns);
     RUN(test_failed_cycle_emits_scan_failed);
     RUN(test_logs_print_tenths);
+    RUN(test_log_names_the_width_and_radar);
+    RUN(test_log_shows_the_used_width_and_wide);
     return test_finish();
 }

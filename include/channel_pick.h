@@ -19,4 +19,17 @@
  */
 void channel_pick(analysis_result_t *r);
 
+typedef struct {
+    uint16_t width_mhz;  /* 20, 40, 80 or 160 */
+    uint8_t  assumed;    /* not read from the router's radio */
+    uint8_t  radar_ok;   /* the router's 5 GHz radio is on a radar channel now */
+} pick_width_t;
+
+/**
+ * The connected router's 5 GHz width: the radio's when it is 20, 40, 80 or 160, else 80
+ * assumed. @c radar_ok when the radio's main channel or any channel of its block is radar.
+ * With no radio in the scan, a connected link on a 5 GHz channel decides @c radar_ok alone.
+ */
+pick_width_t pick_router_width(const scan_buffer_t *scan);
+
 #endif /* WIFI_SPECTRUM_CHANNEL_PICK_H */

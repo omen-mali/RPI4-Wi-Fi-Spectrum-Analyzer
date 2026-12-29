@@ -199,3 +199,40 @@ size_t score_group_radios(const scan_buffer_t *scan, score_radio_t *out, size_t 
     }
     return radios;
 }
+
+int score_router_radio_5ghz(const scan_buffer_t *scan, score_radio_t *out)
+{
+    const size_t n = scan->count < MAX_SCAN_RESULTS ? scan->count : MAX_SCAN_RESULTS;
+    const scan_result_t *lead = NULL;
+
+    for (size_t i = 0; i < n; i++) {
+        const scan_result_t *e = &scan->entries[i];
+
+        if (e->band == BAND_5_GHZ && scan_is_same_router(e, &scan->link) &&
+            (!lead || e->signal_dbm > lead->signal_dbm ||
+             (e->signal_dbm == lead->signal_dbm && e->freq_mhz < lead->freq_mhz))) {
+            lead = e;
+        }
+    }
+    if (!lead) {
+        return 0;
+    }
+
+    const scan_result_t *width = NULL;
+
+    for (size_t i = 0; i < n; i++) {
+        const scan_result_t *e = &scan->entries[i];
+
+        if (e->freq_mhz != lead->freq_mhz || !scan_is_same_router(e, &scan->link)) {
+            continue;
+        }
+        if (e->ies.width_mhz && (!width || better_width(e, width))) {
+            width = e;
+        }
+    }
+    out->freq_mhz   = lead->freq_mhz;
+    out->width_mhz  = width ? width->ies.width_mhz : 0;
+    out->center_mhz = width ? width->ies.center_mhz : 0;
+    out->level_dbm  = lead->signal_dbm;
+    return 1;
+}

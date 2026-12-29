@@ -1,5 +1,6 @@
 #include "channel_pick.h"
 #include "channel_table.h"
+#include "score_model.h"
 
 static pick_rule_t rule_of(const channel_metric_t *m)
 {
@@ -40,4 +41,44 @@ void channel_pick(analysis_result_t *r)
     }
     pick_band(r, BAND_2_4_GHZ, &r->best_channel_2_4ghz, &r->best_tenths_2_4ghz);
     pick_band(r, BAND_5_GHZ, &r->best_channel_5ghz, &r->best_tenths_5ghz);
+}
+
+static int valid_width(uint16_t w)
+{
+    return w == 20 || w == 40 || w == 80 || w == 160;
+}
+
+static int row_is_dfs(uint16_t freq_mhz)
+{
+    const channel_info_t *row = channel_table_find(freq_mhz);
+
+    return row && row->band == BAND_5_GHZ && channel_table_is_dfs(row->channel_number);
+}
+
+pick_width_t pick_router_width(const scan_buffer_t *scan)
+{
+    pick_width_t  w = { .width_mhz = 80, .assumed = 1, .radar_ok = 0 };
+    score_radio_t radio;
+
+    if (!score_router_radio_5ghz(scan, &radio)) {
+        w.radar_ok = scan->link.connected && row_is_dfs(scan->link.freq_mhz);
+        return w;
+    }
+    if (valid_width(radio.width_mhz)) {
+        w.width_mhz = radio.width_mhz;
+        w.assumed   = 0;
+    }
+
+    const channel_info_t *row = channel_table_find(radio.freq_mhz);
+    uint8_t               block[CHANNEL_BLOCK_MAX];
+    size_t                count = 0;
+
+    if (row && row->band == BAND_5_GHZ) {
+        w.radar_ok = (uint8_t)channel_table_is_dfs(row->channel_number);
+        count = channel_table_block(row->channel_number, w.assumed ? 20 : w.width_mhz, block);
+    }
+    for (size_t i = 0; i < count; i++) {
+        w.radar_ok |= (uint8_t)channel_table_is_dfs(block[i]);
+    }
+    return w;
 }

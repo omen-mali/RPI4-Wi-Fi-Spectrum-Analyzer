@@ -85,4 +85,12 @@ int32_t score_tenths_from_loads(uint32_t same, uint32_t cover, uint32_t overlap)
  */
 size_t score_group_radios(const scan_buffer_t *scan, score_radio_t *out, size_t max);
 
+/**
+ * The connected router's 5 GHz radio: its entries on the frequency of its strongest 5 GHz
+ * entry (the lower frequency between equal levels), with the level, width and centre rules
+ * of score_group_radios().
+ * @return 0 when not connected or no such entry, and @p out is then untouched.
+ */
+int score_router_radio_5ghz(const scan_buffer_t *scan, score_radio_t *out);
+
 #endif /* WIFI_SPECTRUM_SCORE_MODEL_H */

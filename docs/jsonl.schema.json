@@ -110,8 +110,7 @@
         "avg_dbm": {"type": ["integer", "null"]},
         "max_dbm": {"type": ["integer", "null"]},
         "score": {"type": "number"},
-        "penalty": {"type": "number"},
-        "penalty_reason": {"type": ["string", "null"]},
+        "pick_rule": {"type": ["string", "null"]},
         "same_radios": {"type": "integer"},
         "cover_radios": {"type": "integer"},
         "overlap_radios": {"type": "integer"},
@@ -121,8 +120,8 @@
       },
       "required": [
         "schema", "type", "cycle", "ch", "freq", "band", "aps", "avg_dbm", "max_dbm", "score",
-        "penalty", "penalty_reason", "same_radios", "cover_radios", "overlap_radios",
-        "same_load", "cover_load", "overlap_load"
+        "pick_rule", "same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
+        "overlap_load"
       ],
       "additionalProperties": true
     },

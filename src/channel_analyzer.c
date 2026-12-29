@@ -7,6 +7,7 @@
  */
 
 #include "channel_analyzer.h"
+#include "channel_pick.h"
 #include "channel_table.h"
 #include "events.h"
 #include "logger.h"
@@ -95,30 +96,6 @@ static void compute_channel_metrics(const regdomain_t *regdomain,
     *channel_count = idx;
 }
 
-static int is_non_overlapping_24ghz(uint8_t channel)
-{
-    return (channel == 1 || channel == 6 || channel == 11);
-}
-
-static int is_non_dfs_5ghz(uint8_t channel)
-{
-    return (channel < 52 || channel > 144);
-}
-
-/** Sets the penalty reason. @return The penalty in tenths. */
-static int32_t set_penalty(channel_metric_t *m)
-{
-    penalty_reason_t reason = PENALTY_NONE;
-
-    if (m->band == BAND_2_4_GHZ && !is_non_overlapping_24ghz(m->channel_number)) {
-        reason = PENALTY_NOT_1_6_11;
-    } else if (m->band == BAND_5_GHZ && !is_non_dfs_5ghz(m->channel_number)) {
-        reason = PENALTY_DFS;
-    }
-    m->penalty_reason = (uint8_t)reason;
-    return score_penalty_tenths(reason);
-}
-
 static void score_channel(channel_metric_t *m, const score_radio_t *radios, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
@@ -142,31 +119,7 @@ static void score_channel(channel_metric_t *m, const score_radio_t *radios, size
             break;
         }
     }
-    const int32_t penalty_tenths = set_penalty(m);
-
-    m->score_tenths = score_tenths_from_loads(m->same_n, m->cover_n, m->overlap_n, penalty_tenths);
-}
-
-/** Ranked by tenths, so two channels that print the same tie, and the lower one wins. */
-static void pick_best(const channel_metric_t *m, uint8_t *channel, int32_t *tenths)
-{
-    if (*channel == 0 || m->score_tenths > *tenths) {
-        *channel = m->channel_number;
-        *tenths  = m->score_tenths;
-    }
-}
-
-static void find_best_channels(analysis_result_t *result)
-{
-    for (size_t i = 0; i < result->channel_count; i++) {
-        const channel_metric_t *m = &result->channels[i];
-
-        if (m->band == BAND_2_4_GHZ) {
-            pick_best(m, &result->best_channel_2_4ghz, &result->best_tenths_2_4ghz);
-        } else if (m->band == BAND_5_GHZ) {
-            pick_best(m, &result->best_channel_5ghz, &result->best_tenths_5ghz);
-        }
-    }
+    m->score_tenths = score_tenths_from_loads(m->same_n, m->cover_n, m->overlap_n);
 }
 
 /* =========================================================================
@@ -185,7 +138,7 @@ void channel_analyzer_analyze(const regdomain_t *regdomain,
     for (size_t i = 0; i < out->channel_count; i++) {
         score_channel(&out->channels[i], radios, radio_count);
     }
-    find_best_channels(out);
+    channel_pick(out);
 }
 
 channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
@@ -295,14 +248,12 @@ void *channel_analyzer_run(void *arg)
             const channel_metric_t *m = &result.channels[i];
 
             LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, same=%.4f cover=%.4f "
-                    "overlap=%.4f penalty=%.1f, score=%.1f",
+                    "overlap=%.4f, score=%.1f",
                     m->channel_number, m->freq_mhz,
                     m->band == BAND_2_4_GHZ ? "2.4G" : "5G",
                     m->ap_count, m->avg_signal_dbm,
                     (double)m->same_n / SCORE_SPAN, (double)m->cover_n / SCORE_SPAN,
-                    (double)m->overlap_n / SCORE_SPAN,
-                    (double)score_penalty_tenths((penalty_reason_t)m->penalty_reason) / TENTHS,
-                    (double)m->score_tenths / TENTHS);
+                    (double)m->overlap_n / SCORE_SPAN, (double)m->score_tenths / TENTHS);
         }
     }
 

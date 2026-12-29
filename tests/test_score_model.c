@@ -223,54 +223,41 @@ static void test_other_band_none(void)
 
 static void test_score_curve(void)
 {
-    CHECK_EQ_INT(score_tenths_from_loads(0, 0, 0, 0), 1000);
-    CHECK_EQ_INT(score_tenths_from_loads(42, 0, 0, 0), 500);
-    CHECK_EQ_INT(score_tenths_from_loads(150, 0, 0, 0), 219);          /* 218.75 */
-    CHECK_EQ_INT(score_tenths_from_loads(0, 0, 30, 0), 483);
-    CHECK_EQ_INT(score_tenths_from_loads(0, 24, 0, 0), 636);
-    CHECK_EQ_INT(score_tenths_from_loads(12, 6, 10, 0), 560);
-    CHECK_EQ_INT(score_tenths_from_loads(42, 0, 0, SCORE_PENALTY_NOT_1_6_11_TENTHS), 350);
-    CHECK_EQ_INT(score_tenths_from_loads(42, 0, 0, SCORE_PENALTY_DFS_TENTHS), 450);
-    CHECK_EQ_INT(score_tenths_from_loads(0, 0, 0, 50), 950);
-    CHECK_EQ_INT(score_tenths_from_loads(300, 0, 0, 150), 0);
+    CHECK_EQ_INT(score_tenths_from_loads(0, 0, 0), 1000);
+    CHECK_EQ_INT(score_tenths_from_loads(30, 0, 0), 583);
+    CHECK_EQ_INT(score_tenths_from_loads(0, 24, 0), 636);
+    CHECK_EQ_INT(score_tenths_from_loads(15, 24, 15), 406);
+    CHECK_EQ_INT(score_tenths_from_loads(600, 0, 0), 65);
+    CHECK_EQ_INT(score_tenths_from_loads(3000000, 0, 0), 0);
+    CHECK_EQ_INT(score_tenths_from_loads(42, 0, 0), 500);
+    CHECK_EQ_INT(score_tenths_from_loads(150, 0, 0), 219);          /* 218.75 */
+    CHECK_EQ_INT(score_tenths_from_loads(0, 0, 30), 483);
+    CHECK_EQ_INT(score_tenths_from_loads(12, 6, 10), 560);
 }
 
 static void test_score_tenths(void)
 {
     /* L = 2 * (same + cover) + 3 * overlap, and the score is 8400 / (84 + L). */
     CHECK_EQ_INT(2 * 1 + 3 * 2638, 8000 - 84);
-    CHECK_EQ_INT(score_tenths_from_loads(1, 0, 2638, 0), 11);              /* 1.05 */
-    CHECK_EQ_INT(score_tenths_from_loads(0, 1, 2638, 0), 11);
-    CHECK_EQ_INT(score_tenths_from_loads(118, 0, 0, 0), 263);              /* 26.25 */
-    CHECK_EQ_INT(SCORE_PENALTY_NOT_1_6_11_TENTHS, 150);
-    CHECK_EQ_INT(SCORE_PENALTY_DFS_TENTHS, 50);
+    CHECK_EQ_INT(score_tenths_from_loads(1, 0, 2638), 11);              /* 1.05 */
+    CHECK_EQ_INT(score_tenths_from_loads(0, 1, 2638), 11);
+    CHECK_EQ_INT(score_tenths_from_loads(118, 0, 0), 263);              /* 26.25 */
     CHECK(SCORE_HALF_LOAD == 1.4);
 }
 
-static void test_penalty_tenths(void)
-{
-    CHECK_EQ_INT(score_penalty_tenths(PENALTY_NONE), 0);
-    CHECK_EQ_INT(score_penalty_tenths(PENALTY_DFS), 50);
-    CHECK_EQ_INT(score_penalty_tenths(PENALTY_NOT_1_6_11), 150);
-    CHECK_EQ_INT(score_penalty_tenths((penalty_reason_t)7), 0);
-}
-
 /** The score in points from the float formula, to check the integer one against. */
-static double reference_score(uint32_t same, uint32_t cover, uint32_t overlap,
-                              int32_t penalty_tenths)
+static double reference_score(uint32_t same, uint32_t cover, uint32_t overlap)
 {
     const double load = (SCORE_OVERLAP_DEN * ((double)same + (double)cover) +
                          SCORE_OVERLAP_NUM * (double)overlap) /
                         (SCORE_OVERLAP_DEN * (double)SCORE_SPAN);
-    const double score = 100.0 / (1.0 + load / SCORE_HALF_LOAD) - penalty_tenths / 10.0;
 
-    return score > 0.0 ? score : 0.0;
+    return 100.0 / (1.0 + load / SCORE_HALF_LOAD);
 }
 
 static void test_score_tenths_sweep(void)
 {
-    static const int32_t penalties[] = { 0, 50, 150 };
-    long                 wrong = 0, far = 0;
+    long wrong = 0, far = 0;
 
     for (long l = 0; l <= 12000; l++) {
         /* Split L into numerators: 2 * same (or cover, on alternate steps) + 3 * overlap. */
@@ -282,16 +269,13 @@ static void test_score_tenths_sweep(void)
         if (l == 1) {
             continue;                                       /* not 2a + 3b */
         }
-        for (size_t p = 0; p < sizeof(penalties) / sizeof(penalties[0]); p++) {
-            const long    den  = 84 + l;
-            long          ref  = (2 * 84000L + den) / (2 * den) - penalties[p];
-            const int32_t got  = score_tenths_from_loads(same, cover, overlap, penalties[p]);
-            const double  real = reference_score(same, cover, overlap, penalties[p]);
+        const long    den  = 84 + l;
+        const long    ref  = (2 * 84000L + den) / (2 * den);
+        const int32_t got  = score_tenths_from_loads(same, cover, overlap);
+        const double  real = reference_score(same, cover, overlap);
 
-            ref = ref > 0 ? ref : 0;
-            wrong += got != ref;
-            far += fabs((double)got / 10.0 - real) > 0.05 + 1e-4;
-        }
+        wrong += got != ref;
+        far += fabs((double)got / 10.0 - real) > 0.05 + 1e-4;
     }
     CHECK_EQ_INT(wrong, 0);
     CHECK_EQ_INT(far, 0);
@@ -640,7 +624,6 @@ int main(void)
     RUN(test_other_band_none);
     RUN(test_score_curve);
     RUN(test_score_tenths);
-    RUN(test_penalty_tenths);
     RUN(test_score_tenths_sweep);
     RUN(test_radios_one_block_once);
     RUN(test_radios_first_octet_ignored);

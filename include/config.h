@@ -115,11 +115,12 @@ typedef struct {
  * Channel Analysis Structures
  * ========================================================================= */
 
+/** Why a channel is held back from the recommendation. */
 typedef enum {
-    PENALTY_NONE       = 0,
-    PENALTY_DFS        = 1,   /**< A 5 GHz radar channel */
-    PENALTY_NOT_1_6_11 = 2    /**< A 2.4 GHz channel other than 1, 6 and 11 */
-} penalty_reason_t;
+    PICK_RULE_NONE       = 0,
+    PICK_RULE_RADAR      = 1,   /**< A 5 GHz DFS channel */
+    PICK_RULE_NOT_1_6_11 = 2    /**< A 2.4 GHz channel other than 1, 6 and 11 */
+} pick_rule_t;
 
 typedef struct {
     uint8_t  channel_number;
@@ -131,7 +132,7 @@ typedef struct {
     int8_t   max_signal_dbm;
 
     int32_t  score_tenths;      /**< Higher is better: what is ranked and printed */
-    uint8_t  penalty_reason;    /**< penalty_reason_t */
+    uint8_t  pick_rule;         /**< pick_rule_t */
 
     /** Radios in each group, and their weights' sum over SCORE_SPAN. */
     uint16_t same_radios, cover_radios, overlap_radios;

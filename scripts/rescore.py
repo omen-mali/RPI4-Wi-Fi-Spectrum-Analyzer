@@ -34,9 +34,9 @@ from jsonl_schema import load_number, parse_capture, reader_problems
 
 SCORE_SPAN = 30  # score_model.h: a load's denominator
 BANDS = ("2.4", "5")
-REASONS = {"-": None, "dfs": "dfs", "not_1_6_11": "not_1_6_11"}
-CH_FIELDS = ("ch", "score_tenths", "penalty_tenths", "reason", "same_radios", "cover_radios",
-             "overlap_radios", "same_n", "cover_n", "overlap_n")
+RULES = {"-": None, "radar": "radar", "not_1_6_11": "not_1_6_11"}
+CH_FIELDS = ("ch", "score_tenths", "rule", "same_radios", "cover_radios", "overlap_radios",
+             "same_n", "cover_n", "overlap_n")
 PARTS = ("same_radios", "cover_radios", "overlap_radios")
 LOADS = (("same_load", "same_n"), ("cover_load", "cover_n"), ("overlap_load", "overlap_n"))
 
@@ -173,9 +173,9 @@ def parse_output(text):
     channels, best = [], {}
     for line in text.splitlines():
         f = line.split(" ")
-        if f[0] == "ch" and len(f) == 11 and f[4] in REASONS:
-            c = {k: number(v, line) for k, v in zip(CH_FIELDS, f[1:]) if k != "reason"}
-            c["reason"] = REASONS[f[4]]
+        if f[0] == "ch" and len(f) == 10 and f[3] in RULES:
+            c = {k: number(v, line) for k, v in zip(CH_FIELDS, f[1:]) if k != "rule"}
+            c["rule"] = RULES[f[3]]
             channels.append(c)
         elif f[0] == "best" and len(f) == 4 and f[1] in BANDS and f[1] not in best:
             best[f[1]] = None if f[2:] == ["-", "-"] else (number(f[2], line), number(f[3], line))
@@ -206,14 +206,14 @@ def load_text(n):
 
 def channel_matches(e, x):
     """Whether capture channel line e has the tool's values x, as the numbers it prints."""
-    return (e["score"] == x["score_tenths"] / 10 and e["penalty"] == x["penalty_tenths"] / 10
-            and e["penalty_reason"] == x["reason"] and all(e[k] == x[k] for k in PARTS)
+    return (e["score"] == x["score_tenths"] / 10 and e["pick_rule"] == x["rule"]
+            and all(e[k] == x[k] for k in PARTS)
             and all(e[k] == float(load_text(x[n])) for k, n in LOADS))
 
 
 def tool_text(c):
-    return (tenths_text(c["score_tenths"]), tenths_text(c["penalty_tenths"]), c["reason"],
-            *(c[k] for k in PARTS), *(load_text(c[n]) for _, n in LOADS))
+    return (tenths_text(c["score_tenths"]), c["rule"], *(c[k] for k in PARTS),
+            *(load_text(c[n]) for _, n in LOADS))
 
 
 def best_text(best):
@@ -266,9 +266,9 @@ def rescore(tool, events, cc):
     return out
 
 
-HEADER = ("ch", "capture", "rescored", "penalty", "reason", "same_radios", "cover_radios",
-          "overlap_radios", "same_load", "cover_load", "overlap_load")
-ROW = "%4s %8s %8s %7s %-10s %11s %12s %14s %9s %10s %12s"
+HEADER = ("ch", "capture", "rescored", "rule", "same_radios", "cover_radios", "overlap_radios",
+          "same_load", "cover_load", "overlap_load")
+ROW = "%4s %8s %8s %-10s %11s %12s %14s %9s %10s %12s"
 
 
 def report(name, events, cc, results):
@@ -282,7 +282,7 @@ def report(name, events, cc, results):
         for x in c["rescored"]["channels"]:
             score = "%.1f" % own[x["ch"]]["score"] if x["ch"] in own else "-"
             t = tool_text(x)
-            out.append(ROW % (x["ch"], score, t[0], t[1], t[2] or "-", *t[3:]))
+            out.append(ROW % (x["ch"], score, t[0], t[1] or "-", *t[2:]))
         out += ["%4s %8s %8s" % (ch, "%.1f" % own[ch]["score"], "-")
                 for ch in own if ch not in {x["ch"] for x in c["rescored"]["channels"]}]
         analysis = next(e for e in c["events"] if e["type"] == "analysis")

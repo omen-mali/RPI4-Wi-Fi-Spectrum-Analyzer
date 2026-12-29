@@ -377,6 +377,7 @@ committing it.
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
 │   ├── score_model.h                 Score model: radios, loads, score
+│   ├── channel_pick.h                Pick rules, each band's best channel
 │   ├── ap_ies.h                      AP width and load from BSS elements
 │   ├── width_cache.h                 Last AP widths, for scans that miss them
 │   ├── events.h                      JSON event lines for -j
@@ -392,6 +393,7 @@ committing it.
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
 │   ├── score_model.c                 Radios, their load on a channel, the score
+│   ├── channel_pick.c                Pick rules, each band's best channel
 │   ├── ap_ies.c                      BSS reply elements to width, center, load
 │   ├── width_cache.c                 Reuse of recent AP widths
 │   ├── events.c                      JSON event lines for -j

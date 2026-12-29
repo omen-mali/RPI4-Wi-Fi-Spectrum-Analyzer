@@ -122,25 +122,20 @@ static void test_empty_scan_picks_first_clear_channels(void)
     CHECK_EQ_INT(r.best_tenths_5ghz, 1000);
 }
 
-static void test_penalties(void)
+static void test_scores_ignore_pick_rules(void)
 {
     scan_buffer_t s;
     analysis_result_t r;
     memset(&s, 0, sizeof(s));
     analyze_ca(&s, &r);
 
-    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 850);
-    CHECK_EQ_INT(metric(&r, 3)->penalty_reason, PENALTY_NOT_1_6_11);
-    CHECK_EQ_INT(score_penalty_tenths((penalty_reason_t)metric(&r, 3)->penalty_reason), 150);
-    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 950);
-    CHECK_EQ_INT(metric(&r, 52)->penalty_reason, PENALTY_DFS);
-    CHECK_EQ_INT(score_penalty_tenths((penalty_reason_t)metric(&r, 52)->penalty_reason), 50);
-    CHECK_EQ_INT(metric(&r, 144)->score_tenths, 950);
-    CHECK_EQ_INT(metric(&r, 36)->score_tenths, 1000);
-    CHECK_EQ_INT(metric(&r, 36)->penalty_reason, PENALTY_NONE);
-    CHECK_EQ_INT(score_penalty_tenths((penalty_reason_t)metric(&r, 36)->penalty_reason), 0);
-    CHECK_EQ_INT(metric(&r, 11)->score_tenths, 1000);
-    CHECK_EQ_INT(metric(&r, 149)->score_tenths, 1000);
+    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 1000);
+    CHECK_EQ_INT(metric(&r, 3)->pick_rule, PICK_RULE_NOT_1_6_11);
+    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 1000);
+    CHECK_EQ_INT(metric(&r, 52)->pick_rule, PICK_RULE_RADAR);
+    CHECK_EQ_INT(metric(&r, 36)->pick_rule, PICK_RULE_NONE);
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+    CHECK_EQ_INT(r.best_channel_5ghz, 36);
 }
 
 static void test_five_radios_on_36(void)
@@ -189,12 +184,12 @@ static void build_tie_across_groups(scan_buffer_t *s)
     add_ap(s, 11, 2462, -60, BAND_2_4_GHZ);
 }
 
-static void build_tie_across_penalties(scan_buffer_t *s)
+static void build_off_grid_best(scan_buffer_t *s)
 {
     memset(s, 0, sizeof(*s));
-    add_ap(s, 1, 2412, -62, BAND_2_4_GHZ);
-    add_ap(s, 5, 2432, -76, BAND_2_4_GHZ);
-    add_ap(s, 9, 2452, -60, BAND_2_4_GHZ);
+    add_ap(s, 1,  2412, -85, BAND_2_4_GHZ);
+    add_ap(s, 6,  2437, -85, BAND_2_4_GHZ);
+    add_ap(s, 11, 2462, -85, BAND_2_4_GHZ);
 }
 
 static void test_tie_across_groups(void)
@@ -216,17 +211,35 @@ static void test_tie_across_groups(void)
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 857);
 }
 
-static void test_tie_across_penalties(void)
+static void test_off_grid_best_score_is_not_picked(void)
 {
     scan_buffer_t s;
     analysis_result_t r;
-    build_tie_across_penalties(&s);
+    build_off_grid_best(&s);
     analyze_ca(&s, &r);
 
-    CHECK_EQ_INT(metric(&r, 5)->penalty_reason, PENALTY_NOT_1_6_11);
-    CHECK_EQ_INT(metric(&r, 1)->score_tenths, 600);
-    CHECK_EQ_INT(metric(&r, 5)->score_tenths, 600);
+    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 933);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 894);
+}
+
+static void test_radar_best_score_is_not_picked(void)
+{
+    static const struct { uint8_t ch; uint16_t freq; } aps[] = {
+        { 36, 5180 }, { 40, 5200 }, { 44, 5220 }, { 48, 5240 }, { 149, 5745 },
+        { 153, 5765 }, { 157, 5785 }, { 161, 5805 }, { 165, 5825 },
+    };
+    scan_buffer_t s;
+    analysis_result_t r;
+    memset(&s, 0, sizeof(s));
+    for (size_t i = 0; i < sizeof(aps) / sizeof(aps[0]); i++) {
+        add_ap(&s, aps[i].ch, aps[i].freq, -60, BAND_5_GHZ);
+    }
+    analyze_ca(&s, &r);
+
+    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 1000);
+    CHECK_EQ_INT(r.best_channel_5ghz, 36);
+    CHECK_EQ_INT(r.best_tenths_5ghz, 583);
 }
 
 static void reverse_entries(scan_buffer_t *s)
@@ -242,8 +255,7 @@ static void check_same_result(const analysis_result_t *got, const analysis_resul
 
 static void test_order_independent(void)
 {
-    void (*const builds[])(scan_buffer_t *) = { build_tie_across_groups,
-                                                build_tie_across_penalties };
+    void (*const builds[])(scan_buffer_t *) = { build_tie_across_groups, build_off_grid_best };
 
     for (size_t b = 0; b < sizeof(builds) / sizeof(builds[0]); b++) {
         scan_buffer_t s;
@@ -274,16 +286,6 @@ static void test_strong_tails_cost_a_clear_channel(void)
     add_ap(&s, 5, 2432, -60, BAND_2_4_GHZ);
     analyze_ca(&s, &r);
     CHECK_EQ_INT(metric(&r, 1)->score_tenths, 1000);
-}
-
-static void test_floor_at_zero(void)
-{
-    scan_buffer_t s;
-    analysis_result_t r;
-    memset(&s, 0, sizeof(s));
-    add_aps(&s, 10, 3, 2422, -40, BAND_2_4_GHZ);
-    analyze_ca(&s, &r);
-    CHECK_EQ_INT(metric(&r, 3)->score_tenths, 0);
 }
 
 static const char *cycle_text(const scan_buffer_t *s, const analysis_result_t *r)
@@ -352,8 +354,7 @@ static const char *tenths_text(int32_t t)
 
 /*
  * 2.4 GHz: 237 over 2 * SCORE_SPAN on 1 (26.168) and 236 on 6 (26.25, half-way),
- * every other channel lower. 5 GHz: 237 on 36 and 185 on DFS channel 52 (26.227),
- * the same tenths though 52's float is higher, every other channel lower.
+ * every other channel lower. On 5 GHz, DFS channel 52 outscores the best pickable channel, 36.
  */
 static void build_rank_scan(scan_buffer_t *s)
 {
@@ -384,6 +385,17 @@ static void build_rank_scan(scan_buffer_t *s)
     }
 }
 
+/* Ranking by the exact load would pick 6 over 1. */
+static void build_tenths_tie_scan(scan_buffer_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    add_aps(s, 5, 1, 2412, -60, BAND_2_4_GHZ);
+    add_ap(s, 1, 2412, -65, BAND_2_4_GHZ);
+    add_aps(s, 5, 6, 2437, -60, BAND_2_4_GHZ);
+    add_ap(s, 6, 2437, -66, BAND_2_4_GHZ);
+    add_aps(s, 6, 11, 2462, -60, BAND_2_4_GHZ);
+}
+
 static void test_scores_rank_as_printed(void)
 {
     scan_buffer_t s;
@@ -396,11 +408,10 @@ static void test_scores_rank_as_printed(void)
     CHECK_EQ_INT(load_n(metric(&r, 6)), 236);
     CHECK_EQ_INT(load_n(metric(&r, 36)), 237);
     CHECK_EQ_INT(load_n(metric(&r, 52)), 185);
-    CHECK(load_n(metric(&r, 52)) < load_n(metric(&r, 36)));
     CHECK_EQ_INT(metric(&r, 1)->score_tenths, 262);
     CHECK_EQ_INT(metric(&r, 6)->score_tenths, 263);
     CHECK_EQ_INT(metric(&r, 36)->score_tenths, 262);
-    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 262);
+    CHECK_EQ_INT(metric(&r, 52)->score_tenths, 312);
     CHECK_EQ_INT(r.best_channel_2_4ghz, 6);
     CHECK_EQ_INT(r.best_tenths_2_4ghz, 263);
     CHECK_EQ_INT(r.best_channel_5ghz, 36);
@@ -412,13 +423,25 @@ static void test_scores_rank_as_printed(void)
     const char *text = cycle_text(&s, &r);
     CHECK_STR(printed_score(text, 6), "26.3");
     CHECK_STR(printed_score(text, 1), "26.2");
-    CHECK_STR(printed_score(text, 52), "26.2");
+    CHECK_STR(printed_score(text, 52), "31.2");
     for (size_t i = 0; i < r.channel_count; i++) {
         CHECK_STR(printed_score(text, r.channels[i].channel_number),
                   tenths_text(r.channels[i].score_tenths));
     }
     CHECK(strstr(text, "\"best_24_ch\":6,\"best_24_score\":26.3,"
                        "\"best_5_ch\":36,\"best_5_score\":26.2,") != NULL);
+
+    build_tenths_tie_scan(&s);
+    analyze_ca(&s, &r);
+    CHECK_EQ_INT(load_n(metric(&r, 1)), 350);
+    CHECK_EQ_INT(load_n(metric(&r, 6)), 348);
+    CHECK_EQ_INT(load_n(metric(&r, 11)), 360);
+    CHECK_EQ_INT(metric(&r, 11)->score_tenths, 189);
+    text = cycle_text(&s, &r);
+    CHECK_STR(printed_score(text, 1), "19.4");
+    CHECK_STR(printed_score(text, 6), "19.4");
+    CHECK_EQ_INT(r.best_channel_2_4ghz, 1);
+    CHECK_EQ_INT(r.best_tenths_2_4ghz, 194);
 }
 
 static void test_half_way_tenths_round_up(void)
@@ -477,7 +500,7 @@ static void test_forbidden_channel_ap_still_reaches(void)
     CHECK_EQ_INT(find_channel(&r, 120), -1);
     CHECK_EQ_INT(metric(&r, 11)->score_tenths, 483);
     CHECK_EQ_INT(metric(&r, 11)->overlap_radios, 1);
-    CHECK_EQ_INT(metric(&r, 116)->score_tenths, 798);
+    CHECK_EQ_INT(metric(&r, 116)->score_tenths, 848);
     CHECK_EQ_INT(metric(&r, 116)->overlap_radios, 1);
 }
 
@@ -1080,11 +1103,11 @@ static void test_logs_print_tenths(void)
     CHECK(strstr(log, "Best 2.4GHz=ch6 (score=26.3)") != NULL);
     CHECK(strstr(log, "Best 5GHz=ch36 (score=26.2)") != NULL);
     CHECK(strstr(line_of(log, "Ch   6 (2437 MHz) [2.4G]: "),
-                 "same=3.9333 cover=0.0000 overlap=0.0000 penalty=0.0, score=26.3") != NULL);
+                 "same=3.9333 cover=0.0000 overlap=0.0000, score=26.3") != NULL);
     CHECK(strstr(line_of(log, "Ch   1 (2412 MHz) [2.4G]: "),
-                 "same=3.9000 cover=0.0000 overlap=0.0333 penalty=0.0, score=26.2") != NULL);
+                 "same=3.9000 cover=0.0000 overlap=0.0333, score=26.2") != NULL);
     CHECK(strstr(line_of(log, "Ch 104 (5520 MHz) [5G]: "),
-                 "same=0.0000 cover=4.0000 overlap=0.0000 penalty=5.0, score=20.9") != NULL);
+                 "same=0.0000 cover=4.0000 overlap=0.0000, score=25.9") != NULL);
 }
 
 static void test_floor_level_counts_no_radio(void)
@@ -1108,7 +1131,7 @@ static void test_floor_level_counts_no_radio(void)
 static void test_golden_basic_scan(void)
 {
     static const struct { uint8_t ch; int32_t tenths; } want[] = {
-        { 1, 457 }, { 3, 64 }, { 6, 375 },
+        { 1, 457 }, { 3, 214 }, { 6, 375 },
         { 11, 627 }, { 36, 583 }, { 149, 700 },
     };
     scan_buffer_t s;
@@ -1129,15 +1152,15 @@ static void test_golden_basic_scan(void)
 int main(void)
 {
     RUN(test_empty_scan_picks_first_clear_channels);
-    RUN(test_penalties);
+    RUN(test_scores_ignore_pick_rules);
     RUN(test_five_radios_on_36);
     RUN(test_adjacent_5ghz_tail);
     RUN(test_wide_neighbour_covers);
     RUN(test_tie_across_groups);
-    RUN(test_tie_across_penalties);
+    RUN(test_off_grid_best_score_is_not_picked);
+    RUN(test_radar_best_score_is_not_picked);
     RUN(test_order_independent);
     RUN(test_strong_tails_cost_a_clear_channel);
-    RUN(test_floor_at_zero);
     RUN(test_scores_rank_as_printed);
     RUN(test_half_way_tenths_round_up);
     RUN(test_one_radio_two_entries);

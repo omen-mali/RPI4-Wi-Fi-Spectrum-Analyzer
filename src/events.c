@@ -206,12 +206,12 @@ static const char *load_str(char *buf, size_t size, uint32_t n)
     return buf;
 }
 
-static const char *penalty_reason_json(uint8_t reason)
+static const char *pick_rule_json(uint8_t rule)
 {
-    switch (reason) {
-    case PENALTY_DFS:
-        return "\"dfs\"";
-    case PENALTY_NOT_1_6_11:
+    switch (rule) {
+    case PICK_RULE_RADAR:
+        return "\"radar\"";
+    case PICK_RULE_NOT_1_6_11:
         return "\"not_1_6_11\"";
     default:
         return "null";
@@ -222,12 +222,12 @@ static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
 {
     for (size_t i = 0; i < r->channel_count; i++) {
         const channel_metric_t *m = &r->channels[i];
-        char avg[8], max[8], score[16], penalty[16];
+        char avg[8], max[8], score[16];
         char same[24], cover[24], overlap[24];
 
         emit("channel", ",\"cycle\":%llu,\"ch\":%u,\"freq\":%u,\"band\":\"%s\","
-             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s,\"penalty\":%s,"
-             "\"penalty_reason\":%s,\"same_radios\":%u,\"cover_radios\":%u,"
+             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s,\"pick_rule\":%s,"
+             "\"same_radios\":%u,\"cover_radios\":%u,"
              "\"overlap_radios\":%u,\"same_load\":%s,\"cover_load\":%s,"
              "\"overlap_load\":%s}",
              cycle, (unsigned)m->channel_number, (unsigned)m->freq_mhz,
@@ -235,9 +235,7 @@ static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
              json_int(avg, sizeof(avg), m->ap_count > 0, m->avg_signal_dbm),
              json_int(max, sizeof(max), m->ap_count > 0, m->max_signal_dbm),
              tenths_str(score, sizeof(score), m->score_tenths),
-             tenths_str(penalty, sizeof(penalty),
-                        score_penalty_tenths((penalty_reason_t)m->penalty_reason)),
-             penalty_reason_json(m->penalty_reason),
+             pick_rule_json(m->pick_rule),
              (unsigned)m->same_radios, (unsigned)m->cover_radios,
              (unsigned)m->overlap_radios, load_str(same, sizeof(same), m->same_n),
              load_str(cover, sizeof(cover), m->cover_n),

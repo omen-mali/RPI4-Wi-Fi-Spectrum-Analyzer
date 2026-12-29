@@ -341,22 +341,14 @@ static void test_model_cycle_matches_golden(void)
     (void)log_capture_end();
     const char *out = slurp(NULL, sink);
 
-    CHECK_STR(channel_line(out, 44),
-              "\"type\":\"channel\",\"cycle\":7,\"ch\":44,\"freq\":5220,\"band\":\"5\",\"aps\":1,"
-              "\"avg_dbm\":-75,\"max_dbm\":-75,\"score\":40.6,\"penalty\":0.0,"
-              "\"penalty_reason\":null,\"same_radios\":1,\"cover_radios\":1,"
-              "\"overlap_radios\":1,\"same_load\":0.5000,\"cover_load\":0.8000,"
-              "\"overlap_load\":0.5000}");
-    CHECK(strstr(channel_line(out, 6), "\"score\":50.6,\"penalty\":0.0,\"penalty_reason\":null,")
-          != NULL);
+    CHECK(strstr(channel_line(out, 44), "\"score\":40.6,\"pick_rule\":null,\"same_radios\":1,") != NULL);
+    CHECK(strstr(channel_line(out, 6), "\"score\":50.6,\"pick_rule\":null,") != NULL);
     CHECK(strstr(channel_line(out, 6), "\"same_load\":0.6667,") != NULL);
     CHECK(strstr(channel_line(out, 6), "\"overlap_load\":0.4667}") != NULL);
-    CHECK(strstr(channel_line(out, 5),
-                 "\"score\":34.1,\"penalty\":15.0,\"penalty_reason\":\"not_1_6_11\",") != NULL);
-    CHECK(strstr(channel_line(out, 52),
-                 "\"score\":60.1,\"penalty\":5.0,\"penalty_reason\":\"dfs\",") != NULL);
-    CHECK(strstr(channel_line(out, 149),
-                 "\"score\":100.0,\"penalty\":0.0,\"penalty_reason\":null,") != NULL);
+    CHECK(strstr(channel_line(out, 5), "\"score\":49.1,\"pick_rule\":\"not_1_6_11\",") != NULL);
+    CHECK(strstr(channel_line(out, 52), "\"score\":65.1,\"pick_rule\":\"radar\",") != NULL);
+    CHECK(strstr(channel_line(out, 149), "\"score\":100.0,\"pick_rule\":null,") != NULL);
+    CHECK(strstr(out, "\"penalty") == NULL);
     check_golden(without_version(out), "model-cycle.jsonl");
     fclose(sink);
 }
@@ -370,7 +362,7 @@ static void test_longest_channel_line(void)
     static const char want[] =
         "{\"schema\":2,\"type\":\"channel\",\"cycle\":18446744073709551615,\"ch\":177,"
         "\"freq\":5885,\"band\":\"2.4\",\"aps\":9999,\"avg_dbm\":-128,\"max_dbm\":-128,"
-        "\"score\":100.0,\"penalty\":15.0,\"penalty_reason\":\"not_1_6_11\","
+        "\"score\":100.0,\"pick_rule\":\"not_1_6_11\","
         "\"same_radios\":9997,\"cover_radios\":9998,\"overlap_radios\":9999,"
         "\"same_load\":999.9000,\"cover_load\":999.9333,\"overlap_load\":999.9667}\n";
 
@@ -385,7 +377,7 @@ static void test_longest_channel_line(void)
     m->avg_signal_dbm    = -128;
     m->max_signal_dbm    = -128;
     m->score_tenths      = 1000;
-    m->penalty_reason    = PENALTY_NOT_1_6_11;
+    m->pick_rule         = PICK_RULE_NOT_1_6_11;
     m->same_radios       = 9997;
     m->cover_radios      = 9998;
     m->overlap_radios    = 9999;
@@ -422,7 +414,7 @@ static void test_scores_print_from_tenths(void)
         result.best_tenths_5ghz  = cases[i].tenths;
 
         const char *out = run_cycle(&scan, 0, &result);
-        snprintf(want, sizeof(want), "\"max_dbm\":null,\"score\":%s,\"penalty\":", cases[i].text);
+        snprintf(want, sizeof(want), "\"max_dbm\":null,\"score\":%s,\"pick_rule\":", cases[i].text);
         CHECK(strstr(out, want) != NULL);
         snprintf(want, sizeof(want), "\"best_5_ch\":36,\"best_5_score\":%s,", cases[i].text);
         CHECK(strstr(out, want) != NULL);

@@ -108,34 +108,19 @@ score_group_t score_radio_on_channel(const score_radio_t *r, uint16_t cand_freq_
     return wide && is_cover(r, width, cand_freq_mhz) ? SCORE_COVER : SCORE_OVERLAP;
 }
 
-int32_t score_penalty_tenths(penalty_reason_t reason)
-{
-    switch (reason) {
-    case PENALTY_DFS:
-        return SCORE_PENALTY_DFS_TENTHS;
-    case PENALTY_NOT_1_6_11:
-        return SCORE_PENALTY_NOT_1_6_11_TENTHS;
-    case PENALTY_NONE:
-    default:
-        return 0;
-    }
-}
-
 /*
  * With half load H = NUM / DEN and load L / D, D = SCORE_OVERLAP_DEN * SCORE_SPAN:
  * 100 / (1 + L / (D * H)) = 100 * NUM * D / (NUM * D + DEN * L).
  */
-int32_t score_tenths_from_loads(uint32_t same, uint32_t cover, uint32_t overlap,
-                                int32_t penalty_tenths)
+int32_t score_tenths_from_loads(uint32_t same, uint32_t cover, uint32_t overlap)
 {
     const int64_t d   = (int64_t)SCORE_OVERLAP_DEN * SCORE_SPAN;
     const int64_t l   = SCORE_OVERLAP_DEN * ((int64_t)same + (int64_t)cover) +
                         SCORE_OVERLAP_NUM * (int64_t)overlap;
     const int64_t num = (int64_t)SCORE_MAX_TENTHS * SCORE_HALF_LOAD_NUM * d;
     const int64_t den = SCORE_HALF_LOAD_NUM * d + SCORE_HALF_LOAD_DEN * l;
-    const int64_t tenths = (HALF * num + den) / (HALF * den) - penalty_tenths;
 
-    return tenths > 0 ? (int32_t)tenths : 0;
+    return (int32_t)((HALF * num + den) / (HALF * den));
 }
 
 typedef struct {

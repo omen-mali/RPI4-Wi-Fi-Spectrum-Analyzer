@@ -37,6 +37,7 @@ add_library(wsa_core STATIC
     src/wifi_scanner.c
     src/scan_parse.c
     src/channel_table.c
+    src/channel_pick.c
     src/ap_ies.c
     src/score_model.c
     src/width_cache.c

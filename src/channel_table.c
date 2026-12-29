@@ -66,3 +66,8 @@ const channel_info_t *channel_table_find(uint16_t freq_mhz)
     }
     return NULL;
 }
+
+int channel_table_is_dfs(uint8_t channel)
+{
+    return channel >= 52 && channel <= 144;
+}

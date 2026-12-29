@@ -255,8 +255,8 @@ class CaptureTest(unittest.TestCase):
         self.assertIn("no-such-tool", r.stderr)
 
 
-PI_CYCLE_0 = {1: "41.2", 5: "56.2", 6: "63.6", 11: "41.6", 36: "100.0", 40: "93.3", 44: "68.9",
-              52: "95.0", 149: "82.4", 157: "95.5", 161: "58.3"}
+PI_CYCLE_0 = {1: "41.2", 5: "71.2", 6: "63.6", 11: "41.6", 36: "100.0", 40: "93.3", 44: "68.9",
+              52: "100.0", 149: "82.4", 157: "95.5", 161: "58.3"}
 
 
 class ToolTest(unittest.TestCase):
@@ -287,8 +287,8 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(set(ca) - set(us), set())
         self.assertEqual([ca[ch] for ch in ca], [us[ch] for ch in ca])
         # Only the -60 dBm radio on 5600 reaches 120 (the 40 MHz one is -90 there): weight
-        # 30/30, so a load of 1, 100 / (1 + 1 / 1.4) = 58.3 and 53.3 after the DFS penalty.
-        self.assertEqual(us[120], "ch 120 533 50 dfs 1 0 0 30 0 0".split())
+        # 30/30, so a load of 1 and 100 / (1 + 1 / 1.4) = 58.3.
+        self.assertEqual(us[120], "ch 120 583 radar 1 0 0 30 0 0".split())
 
     def test_country_00_rescores(self):
         events = stream(("start", {"country": "00"}), *cycle(1))
@@ -302,8 +302,8 @@ class ToolTest(unittest.TestCase):
                "ap 02:00:00:00:10:10 2462 -60 20 2462\n")  # a neighbour
         linked = tool_channels(self, "CA", "link 02:00:00:00:00:10 2437\n" + aps)
         alone = tool_channels(self, "CA", "link -\n" + aps)
-        self.assertEqual([linked[ch][5] for ch in (6, 36, 11)], ["0", "0", "1"])
-        self.assertEqual([alone[ch][5] for ch in (6, 36, 11)], ["1", "1", "1"])
+        self.assertEqual([linked[ch][4] for ch in (6, 36, 11)], ["0", "0", "1"])
+        self.assertEqual([alone[ch][4] for ch in (6, 36, 11)], ["1", "1", "1"])
 
     def test_off_grid_ap_counts_nowhere(self):
         empty = tool_channels(self, "CA", "link -\n")
@@ -366,12 +366,12 @@ class ToolTest(unittest.TestCase):
         self.assertEqual([c["ch"] for c in got], [e["ch"] for e in channels])
         for c, e in zip(got, channels):
             self.assertEqual(
-                (rescore.tenths_text(c["score_tenths"]), rescore.tenths_text(c["penalty_tenths"]),
-                 c["reason"], c["same_radios"], c["cover_radios"], c["overlap_radios"],
+                (rescore.tenths_text(c["score_tenths"]), c["rule"], c["same_radios"],
+                 c["cover_radios"], c["overlap_radios"],
                  rescore.load_text(c["same_n"]), rescore.load_text(c["cover_n"]),
                  rescore.load_text(c["overlap_n"])),
-                ("%.1f" % e["score"], "%.1f" % e["penalty"], e["penalty_reason"],
-                 e["same_radios"], e["cover_radios"], e["overlap_radios"],
+                ("%.1f" % e["score"], e["pick_rule"], e["same_radios"], e["cover_radios"],
+                 e["overlap_radios"],
                  "%.4f" % e["same_load"], "%.4f" % e["cover_load"], "%.4f" % e["overlap_load"]),
                 "ch %d" % e["ch"])
         a = next(e for e in events if e["type"] == "analysis")
@@ -398,10 +398,9 @@ class ToolTest(unittest.TestCase):
             r = run_script(self, changed)
             self.assertNotEqual(r.returncode, 0, new)
             self.assertIn("cycle 7: differs", r.stdout, new)
-        ch44 = ('"score":40.6,"penalty":0.0,"penalty_reason":null,"same_radios":1,'
-                '"cover_radios":1,"overlap_radios":1,')
-        for old, new in (('"penalty":0.0,', '"penalty":5.0,'),
-                         ('"penalty_reason":null,', '"penalty_reason":"dfs",'),
+        ch44 = ('"score":40.6,"pick_rule":null,"same_radios":1,"cover_radios":1,'
+                '"overlap_radios":1,')
+        for old, new in (('"pick_rule":null,', '"pick_rule":"radar",'),
                          ('"same_radios":1,', '"same_radios":2,'),
                          ('"cover_radios":1,', '"cover_radios":2,'),
                          ('"overlap_radios":1,', '"overlap_radios":2,')):

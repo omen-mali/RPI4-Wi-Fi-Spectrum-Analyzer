@@ -47,11 +47,11 @@ Schema: [`jsonl.schema.json`](jsonl.schema.json) for schema 2, and
 
 | type | keys |
 | --- | --- |
-| `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns`, `score_model` (2), `overlap_factor` (number: what `overlap_load` is multiplied by in a channel's load), `half_load` (number: the load that halves a score before its penalty) |
+| `start` | `version` (string), `iface` (string), `country` (string, the table `-c` selected), `radio_country`∅ (string, wpa_supplicant's `country`), `period_ms`, `wake_tolerance_ns`, `score_model` (2), `overlap_factor` (number: what `overlap_load` is multiplied by in a channel's load), `half_load` (number: the load that halves a score) |
 | `scan` | `cycle`, `mono_ms` (CLOCK_MONOTONIC when results arrived), `scan_ms` (SCAN to results), `ap_count`, `truncated` (bool: the reply came within 128 bytes of the analyzer's 4096-byte buffer, so the AP list is probably cut short) |
 | `ap` | `cycle`, `bssid`, `ssid`, `freq` (MHz), `ch` (0: unknown frequency), `band` (`"2.4"` or `"5"`), `dbm`, `own` (bool: the AP the radio is connected to), `same_radio` (bool: `own`, or another network on its radio, such as a guest network), `same_router` (bool: `same_radio`, or the router's radio on the other band), `width`∅ (MHz: 20, 40, 80 or 160), `center`∅ (MHz), `stations`∅ (associated stations), `utilization`∅ (percent: how busy the AP hears its main channel, not a measure of its own traffic). With `ch` 0 the frequency isn't a channel centre the analyzer knows, the entry counts toward no channel, and `band` only says which side of 5000 MHz it's on |
 | `link` | `cycle`, `connected` (bool), `wpa_state` (string, `""` when unknown), `bssid`∅, `ssid`∅, `freq`∅, `rssi`∅ (dBm), `linkspeed`∅ (Mbit/s). All five are null when not connected, `freq` also when STATUS gave none, and `rssi` and `linkspeed` also without a signal reading |
-| `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better), `penalty` (one decimal: 5 on a DFS channel, 15 on a 2.4 GHz channel other than 1, 6 and 11, else 0), `penalty_reason`∅ (`"dfs"` or `"not_1_6_11"`, null when `penalty` is 0), `same_radios` (radios whose main channel this is), `cover_radios` (wide radios that cover the channel in step with it, so they take turns), `overlap_radios` (radios that reach it otherwise and don't take turns), `same_load`, `cover_load`, `overlap_load` (number, four decimals: each group's radios' weights summed, a weight going from 0 at -90 dBm to 1 at -60 dBm on the channel) |
+| `channel` | `cycle`, `ch`, `freq`, `band`, `aps`, `avg_dbm`∅, `max_dbm`∅ (null when `aps` is 0), `score` (one decimal, higher is better), `pick_rule`∅ (the [pick rule](SCORING.md#5-the-score) the channel falls under: `"radar"` on a DFS channel, `"not_1_6_11"` on a 2.4 GHz channel other than 1, 6 and 11, else null), `same_radios` (radios whose main channel this is), `cover_radios` (wide radios that cover the channel in step with it, so they take turns), `overlap_radios` (radios that reach it otherwise and don't take turns), `same_load`, `cover_load`, `overlap_load` (number, four decimals: each group's radios' weights summed, a weight going from 0 at -90 dBm to 1 at -60 dBm on the channel) |
 | `analysis` | `cycle`, `best_24_ch`∅, `best_24_score`∅ (one decimal), `best_5_ch`∅, `best_5_score`∅ (one decimal, and the pair is null when the band has no candidate), `excluded_bssid`∅ (the connected AP), `excluded_aps` (the number of `ap` lines with `same_router: true`) |
 | `scan_failed` | `cycle`, `reason` (string: `SCAN request failed`, `SCAN not accepted`, `no scan results event`, `scan failed in the driver`, `SCAN_RESULTS failed` or `monitor connection lost`) |
 | `overrun` | `skipped` (slots overruns skipped since the previous cycle the analyzer handled, which a `dropped` line may have hidden), `total` (since start) |
@@ -76,10 +76,10 @@ once per AP and cycle. The scores use `width` and `center` per radio
 ([SCORING.md](SCORING.md#1-radios)). `stations` and `utilization` are not used. Schema 1 streams
 from releases before 2.1.0 don't have the four keys at all.
 
-A `channel` line's score can be rebuilt from its loads and `penalty` and the `start` line's
-`overlap_factor` and `half_load`, with the [score formula](SCORING.md#5-the-score). The loads are
-rounded, so the result is within 0.1 of `score`. [SCORING.md](SCORING.md#rebuilding-a-score) has a
-worked line, and says what the parts mean under [Its group](SCORING.md#4-its-group).
+A `channel` line's score can be rebuilt from its loads and the `start` line's `overlap_factor` and
+`half_load`, with the [score formula](SCORING.md#5-the-score). The loads are rounded, so the result
+is within 0.1 of `score`. [SCORING.md](SCORING.md#rebuilding-a-score) has a worked line, and says
+what the parts mean under [Its group](SCORING.md#4-its-group).
 
 `same_radio` and `same_router` are guesses from the BSSID. Routers number their networks within a
 block of 16 addresses, sometimes with a different first octet. An address in the connected AP's block

@@ -10,8 +10,8 @@
  *   ap <bssid> <freq> <dbm> <width> <center>    width and centre 0 when unknown
  *
  * Output, per channel in the analyzer's order, then per band:
- *   ch <ch> <score_tenths> <penalty_tenths> <reason> <same_radios> <cover_radios>
- *      <overlap_radios> <same_n> <cover_n> <overlap_n>      (one line, reason dfs,
+ *   ch <ch> <score_tenths> <rule> <same_radios> <cover_radios> <overlap_radios>
+ *      <same_n> <cover_n> <overlap_n>                       (one line, rule radar,
  *                                                            not_1_6_11 or -)
  *   best <2.4|5> <ch> <score_tenths>                        (- - without a candidate)
  *
@@ -22,7 +22,6 @@
 #include "channel_analyzer.h"
 #include "regdomain.h"
 #include "scan_parse.h"
-#include "score_model.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -164,12 +163,12 @@ static int read_cycle(FILE *in)
     return links == 1 ? 0 : fail(0, "no link line");
 }
 
-static const char *reason_name(uint8_t reason)
+static const char *rule_name(uint8_t rule)
 {
-    switch (reason) {
-    case PENALTY_DFS:
-        return "dfs";
-    case PENALTY_NOT_1_6_11:
+    switch (rule) {
+    case PICK_RULE_RADAR:
+        return "radar";
+    case PICK_RULE_NOT_1_6_11:
         return "not_1_6_11";
     default:
         return "-";
@@ -205,10 +204,8 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < result.channel_count; i++) {
         const channel_metric_t *m = &result.channels[i];
 
-        printf("ch %u %ld %ld %s %u %u %u %lu %lu %lu\n", (unsigned)m->channel_number,
-               (long)m->score_tenths,
-               (long)score_penalty_tenths((penalty_reason_t)m->penalty_reason),
-               reason_name(m->penalty_reason), (unsigned)m->same_radios,
+        printf("ch %u %ld %s %u %u %u %lu %lu %lu\n", (unsigned)m->channel_number,
+               (long)m->score_tenths, rule_name(m->pick_rule), (unsigned)m->same_radios,
                (unsigned)m->cover_radios, (unsigned)m->overlap_radios,
                (unsigned long)m->same_n, (unsigned long)m->cover_n, (unsigned long)m->overlap_n);
     }

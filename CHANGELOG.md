@@ -19,7 +19,9 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 ### Changed
 - **Breaking:** A channel's score counts each radio that reaches it by its signal there and by
   whether the radio is on the channel, covers it with a wider width or only overlaps it. Scores
-  and recommended channels change, and no score is below 0. `-j` is schema 2.
+  and recommended channels change, and no score is below 0. A score has no penalty: DFS (radar)
+  channels and 2.4 GHz channels other than 1, 6 and 11 aren't recommended, by rule. `-j` is
+  schema 2.
 - The AP width requests are sent in every run, not only with `-j` or `-J` (and go on after `-J`'s
   output fails), so a plain run spends that time too, up to about 1 s per cycle. When a cycle reads
   no width for an AP, its last width and centre from at most 6 scans before are used, so a score

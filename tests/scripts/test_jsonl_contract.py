@@ -70,18 +70,19 @@ def ap_value_problems(e):
     return out
 
 
-PENALTIES = {None: 0, "dfs": 5, "not_1_6_11": 15}
+PICK_RULES = (None, "radar", "not_1_6_11")
 CHANNEL_COUNTS = ("same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
                   "overlap_load")
 
 
 def channel_value_problems(e):
     out = []
-    reason = e["penalty_reason"]
-    if reason not in PENALTIES:
-        out.append("penalty_reason %r isn't dfs, not_1_6_11 or null" % (reason,))
-    elif e["penalty"] != PENALTIES[reason]:
-        out.append("penalty %r doesn't go with penalty_reason %r" % (e["penalty"], reason))
+    rule = e["pick_rule"]
+    if rule not in PICK_RULES:
+        out.append("pick_rule %r isn't radar, not_1_6_11 or null" % (rule,))
+    elif rule != ("not_1_6_11" if e["band"] == "2.4" and e["ch"] not in (1, 6, 11) else
+                  "radar" if e["band"] == "5" and 52 <= e["ch"] <= 144 else None):
+        out.append("pick_rule %r doesn't go with ch %r" % (rule, e["ch"]))
     out += ["%s %r is negative" % (k, e[k]) for k in CHANNEL_COUNTS if e[k] < 0]
     return out
 
@@ -109,7 +110,7 @@ def event_problems(e, version=None, schema=SCHEMA):
     out = ["%s=%r isn't %s" % (k, e[k], t) for k, t in keys if k in e and not fits(e[k], t)]
     if not out and e["type"] == "ap" and "width" in e:
         out = ap_value_problems(e)
-    if not out and e["type"] == "channel" and "penalty_reason" in e:
+    if not out and e["type"] == "channel" and "pick_rule" in e:
         out = channel_value_problems(e)
     return out
 
@@ -211,7 +212,7 @@ def capture_problems(events, current=SCHEMA):
 
 
 def rebuild_problems(events, constants=None):
-    """Channel scores that the loads, penalty and two constants don't give within 0.1.
+    """Channel scores that the loads and two constants don't give within 0.1.
 
     constants is a start event's overlap_factor and half_load, by default the capture's own start.
     None when there is neither, or no channel line carries the loads.
@@ -229,7 +230,7 @@ def rebuild_problems(events, constants=None):
             out.append("line %d: score %r isn't a finite number" % (n, e["score"]))
             continue
         load = e["same_load"] + e["cover_load"] + start["overlap_factor"] * e["overlap_load"]
-        want = max(0.0, 100 / (1 + load / start["half_load"]) - e["penalty"])
+        want = 100 / (1 + load / start["half_load"])
         if abs(e["score"] - want) > 0.1:
             out.append("line %d: score %r, the loads give %.2f" % (n, e["score"], want))
     return out
@@ -268,7 +269,7 @@ DEFAULTS = {
     "link": {"cycle": 1, "connected": True, "wpa_state": "COMPLETED", "bssid": "02:00:00:00:00:10",
              "ssid": "net-01", "freq": 2412, "rssi": None, "linkspeed": None},
     "channel": {"cycle": 1, "ch": 1, "freq": 2412, "band": "2.4", "aps": 0, "avg_dbm": None,
-                "max_dbm": None, "score": 100.0, "penalty": 0.0, "penalty_reason": None,
+                "max_dbm": None, "score": 100.0, "pick_rule": None,
                 "same_radios": 0, "cover_radios": 0, "overlap_radios": 0, "same_load": 0.0,
                 "cover_load": 0.0, "overlap_load": 0.0},
     "analysis": {"cycle": 1, "best_24_ch": 1, "best_24_score": 100.0, "best_5_ch": None,
@@ -363,12 +364,11 @@ class JsonlContractTest(unittest.TestCase):
         self.assertEqual(rebuild_problems(events), [])
         self.assertEqual(len(rebuild_problems(events, start)), 1)
 
-    def test_rebuild_floors_at_zero(self):
+    def test_rebuild_heavy_load(self):
         start = EVENTS["model-cycle.jsonl"][0]
-        floored = dict(DEFAULTS["channel"], schema=2, type="channel", same_load=20.0, penalty=15.0,
-                       penalty_reason="not_1_6_11")
-        self.assertEqual(rebuild_problems([start, dict(floored, score=0.0)]), [])
-        self.assertEqual(len(rebuild_problems([start, dict(floored, score=0.5)])), 1)
+        heavy = dict(DEFAULTS["channel"], schema=2, type="channel", same_load=3000.0)
+        self.assertEqual(rebuild_problems([start, dict(heavy, score=0.0)]), [])
+        self.assertEqual(len(rebuild_problems([start, dict(heavy, score=0.5)])), 1)
 
     def test_rebuild_rejects_nan(self):
         events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
@@ -390,7 +390,7 @@ class JsonlContractTest(unittest.TestCase):
             parse_capture("model-cycle.jsonl", lines)
         self.assertIn("model-cycle.jsonl:%d: same_load isn't a finite number" % (n + 1),
                       str(cm.exception))
-        for key in ("same_load", "overlap_load", "penalty"):
+        for key in ("same_load", "overlap_load"):
             with self.subTest(key):
                 events = copy.deepcopy(EVENTS["model-cycle.jsonl"])
                 e = next(e for e in events if type_of(e) == "channel" and e["ch"] == 44)
@@ -615,18 +615,23 @@ class CheckerTest(unittest.TestCase):
         self.assertBroken([CYCLE[0], ("ap", {"stations": 1})] + CYCLE[2:], "stations and")
         self.assertBroken([CYCLE[0], ("ap", {"utilization": 1})] + CYCLE[2:], "stations and")
 
-    def test_penalty_reason_values(self):
-        self.assertBroken(CYCLE[:3] + [("channel", {"penalty_reason": "radar"})] + CYCLE[4:],
-                          "isn't dfs, not_1_6_11 or null")
+    def test_pick_rule_values(self):
+        self.assertBroken(CYCLE[:3] + [("channel", {"pick_rule": "dfs"})] + CYCLE[4:],
+                          "isn't radar, not_1_6_11 or null")
 
-    def test_penalty_goes_with_its_reason(self):
-        for penalty, reason in ((5.0, None), (0.0, "dfs"), (15.0, "dfs"), (5.0, "not_1_6_11")):
-            self.assertBroken(CYCLE[:3] + [("channel", {"penalty": penalty,
-                                                        "penalty_reason": reason})] + CYCLE[4:],
-                              "doesn't go with")
-        for penalty, reason in ((0.0, None), (5.0, "dfs"), (15.0, "not_1_6_11")):
-            self.assertEqual(stream_problems(stream(*CYCLE[:3], ("channel", {
-                "penalty": penalty, "penalty_reason": reason}), *CYCLE[4:])), [], reason)
+    def test_pick_rule_goes_with_its_channel(self):
+        ch = {1: (2412, "2.4"), 3: (2422, "2.4"), 6: (2437, "2.4"), 36: (5180, "5"),
+              52: (5260, "5"), 144: (5720, "5"), 149: (5745, "5")}
+
+        def line(n, rule):
+            return ("channel", {"ch": n, "freq": ch[n][0], "band": ch[n][1], "pick_rule": rule})
+
+        for n, rule in ((36, "radar"), (52, None), (3, None), (6, "not_1_6_11")):
+            self.assertBroken(CYCLE[:3] + [line(n, rule)] + CYCLE[4:], "doesn't go with")
+        for n, rule in ((1, None), (3, "not_1_6_11"), (36, None), (52, "radar"), (144, "radar"),
+                        (149, None)):
+            self.assertEqual(stream_problems(stream(*CYCLE[:3], line(n, rule), *CYCLE[4:])), [],
+                             (n, rule))
 
     def test_radios_and_loads_not_negative(self):
         for key in ("same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",

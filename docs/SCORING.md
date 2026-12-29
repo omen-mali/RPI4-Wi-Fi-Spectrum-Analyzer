@@ -2,8 +2,8 @@
 
 A channel's score says how much other Wi-Fi networks would interfere with a 20 MHz network on that
 channel, as heard from where the Pi sits. It goes from 0 to 100, and higher is better: 100 is a
-channel with no load and no penalty. It's a heuristic built from one scan's signal levels, and
-isn't a measurement of airtime or speed.
+channel with no load. It's a heuristic built from one scan's signal levels, and isn't a
+measurement of airtime or speed.
 
 ## The model
 
@@ -78,19 +78,18 @@ A group's load is the sum of its radios' weights: `same_load`, `cover_load` and 
 ### 5. The score
 
     load  = same_load + cover_load + 1.5 * overlap_load
-    score = max(0, 100 / (1 + load / 1.4) - penalty)
+    score = 100 / (1 + load / 1.4)
 
 The overlap factor, 1.5, makes overlap cost more than the same strength on the channel. The half
-load, 1.4, is the load that halves the score before its penalty: one same radio at -60 dBm or
-stronger is a load of 1 and scores 58.3 before any penalty.
-
-The penalty is 5 on a DFS channel (52-144) and 15 on a 2.4 GHz channel other than 1, 6 and 11,
-else 0.
+load, 1.4, is the load that halves the score: one same radio at -60 dBm or stronger is a load
+of 1 and scores 58.3.
 
 The loads are added as whole thirtieths, so the result doesn't depend on the order of the scan. The
 score is rounded once, half up, to tenths, and that is the score printed and ranked. The best
-channel in each band is the highest score, and the lowest channel on a tie. Only channels the
-country (`-c`) allows are scored, but radios on other channels still load the channels they reach.
+channel in each band is the highest score among the channels the pick rules allow (on 2.4 GHz only
+1, 6 and 11, on 5 GHz not a DFS channel, 52-144), and the lowest channel on a tie. When the rules
+allow none of a band's channels, all of them can be picked. Only channels the country (`-c`) allows
+are scored, but radios on other channels still load the channels they reach.
 
 ### Constants
 
@@ -105,8 +104,6 @@ Per release:
 | Width loss, 40, 80 and 160 MHz | 3, 6, 9 dB |
 | Overlap factor | 1.5 |
 | Half load | 1.4 |
-| Penalty, DFS channel | 5 |
-| Penalty, 2.4 GHz channel other than 1, 6, 11 | 15 |
 | Width reused for at most | 6 scans |
 
 The `-j` `start` line carries the overlap factor, the half load and `score_model` (2), which
@@ -152,11 +149,11 @@ one block, so one radio at -59 dBm. The radio on channel 157 at -88 dBm is 20 MH
 
 ## Rebuilding a score
 
-Put a `channel` line's loads and `penalty` into [the formula](#5-the-score), with the `start`
-line's `overlap_factor` and `half_load` in place of 1.5 and 1.4. In
+Put a `channel` line's loads into [the formula](#5-the-score), with the `start` line's
+`overlap_factor` and `half_load` in place of 1.5 and 1.4. In
 [`model-cycle.jsonl`](../tests/fixtures/jsonl/model-cycle.jsonl) `start` has 1.5 and 1.4, and
-channel 44 has `same_load` 0.5000, `cover_load` 0.8000, `overlap_load` 0.5000 and `penalty` 0.0.
-So `load = 0.5 + 0.8 + 1.5 * 0.5 = 2.05`, and `100 / (1 + 2.05 / 1.4) = 40.58`, where the line's
+channel 44 has `same_load` 0.5000, `cover_load` 0.8000 and `overlap_load` 0.5000. So
+`load = 0.5 + 0.8 + 1.5 * 0.5 = 2.05`, and `100 / (1 + 2.05 / 1.4) = 40.58`, where the line's
 `score` is 40.6 ([how close it must be](JSON-OUTPUT.md#events)).
 
 ## Re-scoring a capture
@@ -166,6 +163,6 @@ To check the worked example, run `scripts/rescore.sh tests/fixtures/jsonl/pi-cap
 
 ## Changes
 
-What the score measures and the model's steps, including which channels take a penalty, change
-only in a major release ([Versioning](../README.md#versioning)). A minor release may change a value
-under [Constants](#constants), with a `Changed` entry in the changelog and a new column there.
+What the score measures, the model's steps and the pick rules change only in a major release
+([Versioning](../README.md#versioning)). A minor release may change a value under
+[Constants](#constants), with a `Changed` entry in the changelog and a new column there.

@@ -19,4 +19,7 @@ extern const size_t         channel_table_5_count;
 /** @return The row whose center frequency is @p freq_mhz, or NULL. */
 const channel_info_t *channel_table_find(uint16_t freq_mhz);
 
+/** @return 1 for a DFS channel (52 to 144), else 0. */
+int channel_table_is_dfs(uint8_t channel);
+
 #endif /* WIFI_SPECTRUM_CHANNEL_TABLE_H */

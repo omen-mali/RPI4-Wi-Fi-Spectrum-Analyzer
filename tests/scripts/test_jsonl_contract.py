@@ -442,7 +442,7 @@ class JsonlContractTest(unittest.TestCase):
         self.assertIsNone(rebuild_problems(EVENTS["pi-capture.jsonl"], model))
         self.assertEqual(sorted(rebuilt), ["basic-cycle.jsonl", "edge-cycle.jsonl",
                                            "escaped-cycle.jsonl", "model-cycle.jsonl",
-                                           "pick-cycles.jsonl"])
+                                           "pi-model2.jsonl", "pick-cycles.jsonl"])
         for name, problems in rebuilt.items():
             self.assertEqual(problems, [], name)
         # An empty channel at 100.0: a load of 0.01 takes it to about 99.3.
@@ -460,7 +460,7 @@ class JsonlContractTest(unittest.TestCase):
                 self.assertEqual(wide_problems(events), [], name)
         self.assertEqual(sorted(checked), ["basic-cycle.jsonl", "edge-cycle.jsonl",
                                            "escaped-cycle.jsonl", "model-cycle.jsonl",
-                                           "pick-cycles.jsonl"])
+                                           "pi-model2.jsonl", "pick-cycles.jsonl"])
         cycles = whole_cycles(EVENTS["pick-cycles.jsonl"])
         self.assertEqual(sorted(cycles), [1, 2, 3, 4, 5, 6])
         rescore = load_all(glob.glob(os.path.join(ROOT, "tests", "fixtures", "rescore", "*.jsonl")))
@@ -571,6 +571,15 @@ class JsonlContractTest(unittest.TestCase):
         for e in aps:
             self.assertLessEqual(set(ADDED_IN["ap"]), set(e), e)
         self.assertTrue(any((e["width"] or 0) > 20 for e in aps))
+
+    def test_pi_model2_has_every_part(self):
+        events = EVENTS["pi-model2.jsonl"]
+        channels = [e for e in events if e["type"] == "channel"]
+        for key in ("same_radios", "cover_radios", "overlap_radios"):
+            self.assertTrue(any(e[key] for e in channels), key)
+        self.assertEqual({e["pick_rule"] for e in channels}, {None, "radar", "not_1_6_11"})
+        self.assertEqual({e["width_5_assumed"] for e in events if e["type"] == "analysis"},
+                         {True, False})
 
     def test_anonymized(self):
         for name, events in EVENTS.items():

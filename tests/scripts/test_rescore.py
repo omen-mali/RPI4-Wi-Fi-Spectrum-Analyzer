@@ -381,6 +381,14 @@ class ToolTest(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (1, ""))
             self.assertIn("line too long", r.stderr)
 
+    def test_pi_model2_reproduces_itself(self):
+        events, results = self.rescored("pi-model2.jsonl")
+        self.assertEqual(len(results), sum(e["type"] == "analysis" for e in events))
+        self.assertGreater(len(results), 1)
+        for r in results:
+            self.assertEqual((r["skipped"], r["flagged"], r["differences"]), ([], [], []),
+                             r["cycle"])
+
     def test_schema_2_capture_reproduces_itself(self):
         events, results = self.rescored("model-cycle.jsonl")
         channels = [e for e in events if e["type"] == "channel"]

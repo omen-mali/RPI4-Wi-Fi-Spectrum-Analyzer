@@ -5,8 +5,9 @@ Usage: rescore.py [--country CC] --tool PATH capture.jsonl
 
 scripts/rescore.sh builds the tool and runs this. Each whole cycle's ap and link lines go to
 the tool. The report holds, per scored cycle, each channel's score from the capture beside the
-tool's score and parts, and each band's best channel from both, then the skipped and flagged
-cycles with their reasons.
+tool's score, parts and wide score, each band's best channel and the 5 GHz pick (width, assumed,
+radar_5, then the best radar channel) from both, then the skipped and flagged cycles with their
+reasons.
 
 Whole: scan, link and analysis present, ap lines numbering ap_count, and no dropped line between
 the scan and the analysis. Other cycles are skipped, and so is one with a duplicated channel
@@ -35,8 +36,9 @@ from jsonl_schema import load_number, parse_capture, reader_problems
 SCORE_SPAN = 30  # score_model.h: a load's denominator
 BANDS = ("2.4", "5")
 RULES = {"-": None, "radar": "radar", "not_1_6_11": "not_1_6_11"}
+WIDTHS = ("20", "40", "80", "160")
 CH_FIELDS = ("ch", "score_tenths", "rule", "same_radios", "cover_radios", "overlap_radios",
-             "same_n", "cover_n", "overlap_n")
+             "same_n", "cover_n", "overlap_n", "wide_tenths")
 PARTS = ("same_radios", "cover_radios", "overlap_radios")
 LOADS = (("same_load", "same_n"), ("cover_load", "cover_n"), ("overlap_load", "overlap_n"))
 
@@ -168,22 +170,35 @@ def number(text, line):
         raise RuntimeError("wsa_rescore printed %r" % line) from None
 
 
+def pair(f, line):
+    return None if f == ["-", "-"] else (number(f[0], line), number(f[1], line))
+
+
 def parse_output(text):
-    """The tool's stdout as {"channels": [...], "best": {band: (ch, tenths) or None}}."""
-    channels, best = [], {}
+    """The tool's stdout as {"channels": [...], "best": {band: (ch, tenths) or None},
+    "pick": {"width", "assumed", "radar", "radar_best": (ch, tenths) or None}}."""
+    channels, best, pick = [], {}, None
     for line in text.splitlines():
         f = line.split(" ")
-        if f[0] == "ch" and len(f) == 10 and f[3] in RULES:
-            c = {k: number(v, line) for k, v in zip(CH_FIELDS, f[1:]) if k != "rule"}
+        if f[0] == "ch" and len(f) == 11 and f[3] in RULES:
+            c = {k: number(v, line) for k, v in zip(CH_FIELDS, f[1:])
+                 if k not in ("rule", "wide_tenths")}
             c["rule"] = RULES[f[3]]
+            c["wide_tenths"] = None if f[10] == "-" else number(f[10], line)
             channels.append(c)
         elif f[0] == "best" and len(f) == 4 and f[1] in BANDS and f[1] not in best:
-            best[f[1]] = None if f[2:] == ["-", "-"] else (number(f[2], line), number(f[3], line))
+            best[f[1]] = pair(f[2:], line)
+        elif f[0] == "pick" and len(f) == 6 and pick is None and f[1] in WIDTHS \
+                and f[2] in ("0", "1") and f[3] in ("0", "1"):
+            pick = {"width": number(f[1], line), "assumed": f[2] == "1", "radar": f[3] == "1",
+                    "radar_best": pair(f[4:], line)}
         else:
             raise RuntimeError("wsa_rescore printed %r" % line)
     if set(best) != set(BANDS):
         raise RuntimeError("wsa_rescore printed no best line for each band")
-    return {"channels": channels, "best": best}
+    if pick is None:
+        raise RuntimeError("wsa_rescore printed no pick line")
+    return {"channels": channels, "best": best, "pick": pick}
 
 
 def run_tool(tool, cc, text):
@@ -198,6 +213,10 @@ def tenths_text(t):
     return "%d.%d" % (t // 10, t % 10)
 
 
+def tenths_value(t):
+    return None if t is None else t / 10
+
+
 def load_text(n):
     """A load numerator over SCORE_SPAN to four decimals, as src/events.c rounds it."""
     t = (n * 10000 + SCORE_SPAN // 2) // SCORE_SPAN
@@ -208,16 +227,23 @@ def channel_matches(e, x):
     """Whether capture channel line e has the tool's values x, as the numbers it prints."""
     return (e["score"] == x["score_tenths"] / 10 and e["pick_rule"] == x["rule"]
             and all(e[k] == x[k] for k in PARTS)
-            and all(e[k] == float(load_text(x[n])) for k, n in LOADS))
+            and all(e[k] == float(load_text(x[n])) for k, n in LOADS)
+            and e["wide_score"] == tenths_value(x["wide_tenths"]))
 
 
 def tool_text(c):
     return (tenths_text(c["score_tenths"]), c["rule"], *(c[k] for k in PARTS),
-            *(load_text(c[n]) for _, n in LOADS))
+            *(load_text(c[n]) for _, n in LOADS),
+            "-" if c["wide_tenths"] is None else tenths_text(c["wide_tenths"]))
 
 
 def best_text(best):
     return "- -" if best is None else "%d %s" % (best[0], tenths_text(best[1]))
+
+
+def as_capture(best):
+    """The tool's (ch, tenths) or None as the capture's (ch, score)."""
+    return (None, None) if best is None else (best[0], best[1] / 10)
 
 
 def capture_best(analysis, band):
@@ -225,14 +251,40 @@ def capture_best(analysis, band):
     return analysis["best_%s_ch" % key], analysis["best_%s_score" % key]
 
 
-def capture_best_text(analysis, band):
-    ch, score = capture_best(analysis, band)
+def pair_text(ch, score):
     return "- -" if ch is None else "%d %.1f" % (ch, score)
 
 
+def capture_best_text(analysis, band):
+    return pair_text(*capture_best(analysis, band))
+
+
 def best_matches(analysis, band, best):
-    ch, score = capture_best(analysis, band)
-    return (ch, score) == ((None, None) if best is None else (best[0], best[1] / 10))
+    return capture_best(analysis, band) == as_capture(best)
+
+
+def capture_radar(analysis):
+    return analysis["best_5_radar_ch"], analysis["best_5_radar_score"]
+
+
+def capture_pick_text(analysis):
+    if "width_5" not in analysis:
+        return "-"
+    return "%d %d %d %s" % (analysis["width_5"], analysis["width_5_assumed"], analysis["radar_5"],
+                            pair_text(*capture_radar(analysis)))
+
+
+def tool_pick_text(pick):
+    return "%d %d %d %s" % (pick["width"], pick["assumed"], pick["radar"],
+                            best_text(pick["radar_best"]))
+
+
+def pick_differences(analysis, pick):
+    out = [k for k, v in (("width_5", pick["width"]), ("width_5_assumed", pick["assumed"]),
+                          ("radar_5", pick["radar"])) if analysis[k] != v]
+    if capture_radar(analysis) != as_capture(pick["radar_best"]):
+        out.append("best 5 radar")
+    return out
 
 
 def differences(c, rescored):
@@ -247,7 +299,7 @@ def differences(c, rescored):
     analysis = next(e for e in c["events"] if e["type"] == "analysis")
     out += ["best %s" % band for band in BANDS
             if not best_matches(analysis, band, rescored["best"][band])]
-    return out
+    return out + pick_differences(analysis, rescored["pick"])
 
 
 def rescore(tool, events, cc):
@@ -267,8 +319,8 @@ def rescore(tool, events, cc):
 
 
 HEADER = ("ch", "capture", "rescored", "rule", "same_radios", "cover_radios", "overlap_radios",
-          "same_load", "cover_load", "overlap_load")
-ROW = "%4s %8s %8s %-10s %11s %12s %14s %9s %10s %12s"
+          "same_load", "cover_load", "overlap_load", "wide")
+ROW = "%4s %8s %8s %-10s %11s %12s %14s %9s %10s %12s %6s"
 
 
 def report(name, events, cc, results):
@@ -289,6 +341,8 @@ def report(name, events, cc, results):
         for band in BANDS:
             out.append("best %-4s capture %s  rescored %s" % (
                 band, capture_best_text(analysis, band), best_text(c["rescored"]["best"][band])))
+        out.append("pick 5    capture %s  rescored %s" % (
+            capture_pick_text(analysis), tool_pick_text(c["rescored"]["pick"])))
         if schema == 2:
             out.append("cycle %d: %s" % (c["cycle"], "differs: " + ", ".join(c["differences"])
                                          if c["differences"] else "reproduced"))

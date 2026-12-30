@@ -9,11 +9,13 @@
  *   link -                 not connected
  *   ap <bssid> <freq> <dbm> <width> <center>    width and centre 0 when unknown
  *
- * Output, per channel in the analyzer's order, then per band:
+ * Output, per channel in the analyzer's order, then per band, then the 5 GHz pick:
  *   ch <ch> <score_tenths> <rule> <same_radios> <cover_radios> <overlap_radios>
- *      <same_n> <cover_n> <overlap_n>                       (one line, rule radar,
- *                                                            not_1_6_11 or -)
+ *      <same_n> <cover_n> <overlap_n> <wide_tenths>         (one line, rule radar,
+ *                                                            not_1_6_11 or -, wide - for none)
  *   best <2.4|5> <ch> <score_tenths>                        (- - without a candidate)
+ *   pick <width> <assumed 0|1> <radar 0|1> <radar_ch> <radar_tenths>
+ *                                                           (- - without a radar pick)
  *
  * Any malformed line, more than MAX_SCAN_RESULTS ap lines or an unknown country prints an
  * error on stderr and nothing on stdout, with exit status 1.
@@ -204,12 +206,24 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < result.channel_count; i++) {
         const channel_metric_t *m = &result.channels[i];
 
-        printf("ch %u %ld %s %u %u %u %lu %lu %lu\n", (unsigned)m->channel_number,
+        printf("ch %u %ld %s %u %u %u %lu %lu %lu ", (unsigned)m->channel_number,
                (long)m->score_tenths, rule_name(m->pick_rule), (unsigned)m->same_radios,
                (unsigned)m->cover_radios, (unsigned)m->overlap_radios,
                (unsigned long)m->same_n, (unsigned long)m->cover_n, (unsigned long)m->overlap_n);
+        if (m->wide_tenths == WIDE_NONE) {
+            printf("-\n");
+        } else {
+            printf("%ld\n", (long)m->wide_tenths);
+        }
     }
     print_best("2.4", result.best_channel_2_4ghz, result.best_tenths_2_4ghz);
     print_best("5", result.best_channel_5ghz, result.best_tenths_5ghz);
+    printf("pick %u %u %u ", (unsigned)result.width_5ghz, (unsigned)result.width_5ghz_assumed,
+           (unsigned)result.radar_5ghz);
+    if (result.radar_channel_5ghz == 0) {
+        printf("- -\n");
+    } else {
+        printf("%u %ld\n", (unsigned)result.radar_channel_5ghz, (long)result.radar_tenths_5ghz);
+    }
     return fflush(stdout) == 0 ? 0 : fail(0, "can't write stdout");
 }

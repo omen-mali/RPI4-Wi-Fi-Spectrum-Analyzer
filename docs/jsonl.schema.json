@@ -116,12 +116,13 @@
         "overlap_radios": {"type": "integer"},
         "same_load": {"type": "number"},
         "cover_load": {"type": "number"},
-        "overlap_load": {"type": "number"}
+        "overlap_load": {"type": "number"},
+        "wide_score": {"type": ["number", "null"]}
       },
       "required": [
         "schema", "type", "cycle", "ch", "freq", "band", "aps", "avg_dbm", "max_dbm", "score",
         "pick_rule", "same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
-        "overlap_load"
+        "overlap_load", "wide_score"
       ],
       "additionalProperties": true
     },
@@ -136,11 +137,17 @@
         "best_5_ch": {"type": ["integer", "null"]},
         "best_5_score": {"type": ["number", "null"]},
         "excluded_bssid": {"type": ["string", "null"]},
-        "excluded_aps": {"type": "integer"}
+        "excluded_aps": {"type": "integer"},
+        "width_5": {"type": "integer"},
+        "width_5_assumed": {"type": "boolean"},
+        "radar_5": {"type": "boolean"},
+        "best_5_radar_ch": {"type": ["integer", "null"]},
+        "best_5_radar_score": {"type": ["number", "null"]}
       },
       "required": [
         "schema", "type", "cycle", "best_24_ch", "best_24_score", "best_5_ch", "best_5_score",
-        "excluded_bssid", "excluded_aps"
+        "excluded_bssid", "excluded_aps", "width_5", "width_5_assumed", "radar_5",
+        "best_5_radar_ch", "best_5_radar_score"
       ],
       "additionalProperties": true
     },

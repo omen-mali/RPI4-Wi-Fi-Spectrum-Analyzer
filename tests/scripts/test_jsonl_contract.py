@@ -76,15 +76,30 @@ CHANNEL_COUNTS = ("same_radios", "cover_radios", "overlap_radios", "same_load", 
 
 
 def channel_value_problems(e):
+    """36 to 48 are radar only at a width_5 of 160 (their block holds 52 to 64), which
+    wide_problems() checks."""
     out = []
     rule = e["pick_rule"]
+    if e["band"] == "2.4":
+        allowed = ("not_1_6_11" if e["ch"] not in (1, 6, 11) else None,)
+    elif is_radar(e["ch"]):
+        allowed = ("radar",)
+    else:
+        allowed = ("radar", None) if 36 <= e["ch"] <= 48 else (None,)
     if rule not in PICK_RULES:
         out.append("pick_rule %r isn't radar, not_1_6_11 or null" % (rule,))
-    elif rule != ("not_1_6_11" if e["band"] == "2.4" and e["ch"] not in (1, 6, 11) else
-                  "radar" if e["band"] == "5" and 52 <= e["ch"] <= 144 else None):
+    elif rule not in allowed:
         out.append("pick_rule %r doesn't go with ch %r" % (rule, e["ch"]))
+    if e["band"] == "2.4" and "wide_score" in e and e["wide_score"] != e["score"]:
+        out.append("wide_score %r isn't its score %r" % (e["wide_score"], e["score"]))
     out += ["%s %r is negative" % (k, e[k]) for k in CHANNEL_COUNTS if e[k] < 0]
     return out
+
+
+def analysis_value_problems(e):
+    if e["width_5"] in WIDTHS:
+        return []
+    return ["width_5 %r isn't 20, 40, 80 or 160" % (e["width_5"],)]
 
 
 def event_problems(e, version=None, schema=SCHEMA):
@@ -112,6 +127,8 @@ def event_problems(e, version=None, schema=SCHEMA):
         out = ap_value_problems(e)
     if not out and e["type"] == "channel" and "pick_rule" in e:
         out = channel_value_problems(e)
+    if not out and e["type"] == "analysis" and "width_5" in e:
+        out = analysis_value_problems(e)
     return out
 
 
@@ -236,6 +253,97 @@ def rebuild_problems(events, constants=None):
     return out
 
 
+# The 5 GHz blocks of each width, by their lowest channel.
+BLOCK_STARTS = {40: (36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157, 165, 173),
+                80: (36, 52, 100, 116, 132, 149, 165),
+                160: (36, 100, 149)}
+
+
+CHANNELS_5 = (*range(36, 65, 4), *range(100, 145, 4), *range(149, 178, 4))
+
+
+def block(ch, width):
+    """The 5 GHz channels of ch's block at width, or () when it is in none."""
+    if ch not in CHANNELS_5:
+        return ()
+    if width == 20:
+        return (ch,)
+    n = width // 20
+    return next((tuple(s + 4 * k for k in range(n)) for s in BLOCK_STARTS.get(width, ())
+                 if s <= ch < s + 4 * n), ())
+
+
+def is_radar(ch):
+    return 52 <= ch <= 144
+
+
+def whole_cycles(events):
+    """{cycle: (channel lines, analysis)}, leaving out a cycle without its analysis or with a
+    dropped line among its channel and analysis lines."""
+    groups, after_drop = {}, False
+    for e in events:
+        t = type_of(e)
+        if t in ("channel", "analysis"):
+            g = groups.setdefault(e["cycle"], {"channels": [], "analysis": None, "lossy": False})
+            g["lossy"] |= after_drop
+            if t == "channel":
+                g["channels"].append(e)
+            else:
+                g["analysis"] = e
+        after_drop = t == "dropped"
+    return {n: (g["channels"], g["analysis"]) for n, g in groups.items()
+            if g["analysis"] is not None and not g["lossy"]}
+
+
+def best_problems(n, analysis, lines, ch_key, score_key):
+    """ch_key and score_key must name the highest wide_score among lines, or both be null."""
+    scored = [e for e in lines if e["wide_score"] is not None]
+    want = max((e["wide_score"] for e in scored), default=None)
+    got = (analysis[ch_key], analysis[score_key])
+    if want is None:
+        ok = got == (None, None)
+    else:
+        ok = got[1] == want and got[0] in {e["ch"] for e in scored if e["wide_score"] == want}
+    return [] if ok else ["cycle %d: %s %r and %s %r, the highest wide_score is %r"
+                          % (n, ch_key, got[0], score_key, got[1], want)]
+
+
+def wide_problems(events):
+    """What in each whole schema 2 cycle breaks the wide scores, the 5 GHz pick rules or the
+    picks, as a reader can check them from the lines."""
+    out = []
+    for n, (channels, a) in whole_cycles(events).items():
+        width = a["width_5"]
+        five = {e["ch"]: e for e in channels if e["band"] == "5"}
+        for e in five.values():
+            chs = block(e["ch"], width)
+            want = min(five[c]["score"] for c in chs) if chs and all(c in five for c in chs) \
+                else None
+            if e["wide_score"] != want:
+                out.append("cycle %d ch %d: wide_score %r, its block at %r MHz gives %r"
+                           % (n, e["ch"], e["wide_score"], width, want))
+            rule = "radar" if any(is_radar(c) for c in chs + (e["ch"],)) else None
+            if e["pick_rule"] != rule:
+                out.append("cycle %d ch %d: pick_rule %r at %r MHz, want %r"
+                           % (n, e["ch"], e["pick_rule"], width, rule))
+        out += best_problems(n, a, [e for e in five.values()
+                                    if e["pick_rule"] != "radar" or a["radar_5"]],
+                             "best_5_ch", "best_5_score")
+        out += best_problems(n, a, [e for e in five.values() if e["pick_rule"] == "radar"],
+                             "best_5_radar_ch", "best_5_radar_score")
+        # Both picks use the same tie-breakers.
+        pick = five.get(a["best_5_ch"])
+        if pick and pick["pick_rule"] == "radar" and a["best_5_radar_ch"] != a["best_5_ch"]:
+            out.append("cycle %d: best_5_ch %r has the radar rule, best_5_radar_ch is %r"
+                       % (n, a["best_5_ch"], a["best_5_radar_ch"]))
+        lines_24 = {e["ch"] for e in channels if e["band"] == "2.4"}
+        if a["best_24_ch"] is not None and a["best_24_ch"] not in lines_24:
+            out.append("cycle %d: best_24_ch %r has no channel line" % (n, a["best_24_ch"]))
+        if lines_24 & {1, 6, 11} and a["best_24_ch"] not in (1, 6, 11):
+            out.append("cycle %d: best_24_ch %r isn't 1, 6 or 11" % (n, a["best_24_ch"]))
+    return out
+
+
 def load_all(paths=CAPTURES):
     events = {}
     for path in paths:
@@ -271,9 +379,11 @@ DEFAULTS = {
     "channel": {"cycle": 1, "ch": 1, "freq": 2412, "band": "2.4", "aps": 0, "avg_dbm": None,
                 "max_dbm": None, "score": 100.0, "pick_rule": None,
                 "same_radios": 0, "cover_radios": 0, "overlap_radios": 0, "same_load": 0.0,
-                "cover_load": 0.0, "overlap_load": 0.0},
+                "cover_load": 0.0, "overlap_load": 0.0, "wide_score": 100.0},
     "analysis": {"cycle": 1, "best_24_ch": 1, "best_24_score": 100.0, "best_5_ch": None,
-                 "best_5_score": None, "excluded_bssid": "02:00:00:00:00:10", "excluded_aps": 1},
+                 "best_5_score": None, "excluded_bssid": "02:00:00:00:00:10", "excluded_aps": 1,
+                 "width_5": 80, "width_5_assumed": True, "radar_5": False,
+                 "best_5_radar_ch": None, "best_5_radar_score": None},
     "scan_failed": {"cycle": 1, "reason": "SCAN request failed"},
     "overrun": {"skipped": 1, "total": 1},
     "dropped": {"count": 1},
@@ -331,7 +441,8 @@ class JsonlContractTest(unittest.TestCase):
                 rebuilt[name] = problems
         self.assertIsNone(rebuild_problems(EVENTS["pi-capture.jsonl"], model))
         self.assertEqual(sorted(rebuilt), ["basic-cycle.jsonl", "edge-cycle.jsonl",
-                                           "escaped-cycle.jsonl", "model-cycle.jsonl"])
+                                           "escaped-cycle.jsonl", "model-cycle.jsonl",
+                                           "pick-cycles.jsonl"])
         for name, problems in rebuilt.items():
             self.assertEqual(problems, [], name)
         # An empty channel at 100.0: a load of 0.01 takes it to about 99.3.
@@ -340,6 +451,24 @@ class JsonlContractTest(unittest.TestCase):
         self.assertEqual(empty["score"], 100.0)
         empty["same_load"] += 0.01
         self.assertEqual(len(rebuild_problems(events)), 1)
+
+    def test_wide_scores(self):
+        checked = []
+        for name, events in EVENTS.items():
+            if {e["schema"] for e in events} == {2}:
+                checked.append(name)
+                self.assertEqual(wide_problems(events), [], name)
+        self.assertEqual(sorted(checked), ["basic-cycle.jsonl", "edge-cycle.jsonl",
+                                           "escaped-cycle.jsonl", "model-cycle.jsonl",
+                                           "pick-cycles.jsonl"])
+        cycles = whole_cycles(EVENTS["pick-cycles.jsonl"])
+        self.assertEqual(sorted(cycles), [1, 2, 3, 4, 5, 6])
+        rescore = load_all(glob.glob(os.path.join(ROOT, "tests", "fixtures", "rescore", "*.jsonl")))
+        checked = sorted(name for name, events in rescore.items()
+                         if {e["schema"] for e in events} == {2})
+        self.assertEqual(checked, ["dropped-ap.jsonl", "missing-link.jsonl", "radar-pick.jsonl"])
+        for name in checked:
+            self.assertEqual(wide_problems(rescore[name]), [], name)
 
     def test_rebuild_tolerance(self):
         def problems(ch, score):
@@ -626,12 +755,40 @@ class CheckerTest(unittest.TestCase):
         def line(n, rule):
             return ("channel", {"ch": n, "freq": ch[n][0], "band": ch[n][1], "pick_rule": rule})
 
-        for n, rule in ((36, "radar"), (52, None), (3, None), (6, "not_1_6_11")):
+        for n, rule in ((3, None), (6, "not_1_6_11"), (1, "radar"), (52, None), (144, None),
+                        (36, "not_1_6_11")):
             self.assertBroken(CYCLE[:3] + [line(n, rule)] + CYCLE[4:], "doesn't go with")
-        for n, rule in ((1, None), (3, "not_1_6_11"), (36, None), (52, "radar"), (144, "radar"),
-                        (149, None)):
+        for n, rule in ((1, None), (3, "not_1_6_11"), (36, None), (36, "radar"), (52, "radar"),
+                        (144, "radar"), (149, None)):
             self.assertEqual(stream_problems(stream(*CYCLE[:3], line(n, rule), *CYCLE[4:])), [],
                              (n, rule))
+
+    def test_24_wide_checked_in_a_lossy_cycle(self):
+        line = ("channel", {"score": 100.0, "wide_score": 0.1})
+        self.assertBroken(CYCLE[:3] + [line, ("dropped", {})],
+                          "wide_score 0.1 isn't its score 100.0")
+
+    def test_radar_outside_its_reach_checked_in_a_lossy_cycle(self):
+        line = ("channel", {"ch": 149, "freq": 5745, "band": "5", "pick_rule": "radar"})
+        self.assertBroken(CYCLE[:3] + [line, ("dropped", {})],
+                          "pick_rule 'radar' doesn't go with ch 149")
+        for ch in (36, 48):
+            self.assertEqual(stream_problems(stream(*CYCLE[:3], (
+                "channel", {"ch": ch, "freq": 5000 + 5 * ch, "band": "5", "pick_rule": "radar"}),
+                *CYCLE[4:])), [], ch)
+
+    def test_dfs_rule_checked_in_a_lossy_cycle(self):
+        line = ("channel", {"ch": 52, "freq": 5260, "band": "5", "pick_rule": None})
+        self.assertBroken(CYCLE[:3] + [line, ("dropped", {})],
+                          "pick_rule None doesn't go with ch 52")
+
+    def test_width_5_values(self):
+        for width in (0, 30):
+            events = copy.deepcopy(EVENTS["edge-cycle.jsonl"])
+            events[-1]["width_5"] = width
+            self.assertEqual(events[-1]["type"], "analysis")
+            self.assertIn("line %d: width_5 %d isn't 20, 40, 80 or 160" % (len(events), width),
+                          capture_problems(events))
 
     def test_radios_and_loads_not_negative(self):
         for key in ("same_radios", "cover_radios", "overlap_radios", "same_load", "cover_load",
@@ -661,6 +818,130 @@ class CheckerTest(unittest.TestCase):
         events[1] = dict(events[1], schema=True)
         problems = capture_problems(events)
         self.assertIn("line 2: schema isn't 1", problems)
+
+def freq_of(ch):
+    return 2407 + 5 * ch if ch < 36 else 5000 + 5 * ch
+
+
+# ch: (score, wide_score, pick_rule) at 80 MHz. 52 and 149 have no whole block.
+WIDE_LINES = {1: (90.0, 90.0, None), 3: (95.0, 95.0, "not_1_6_11"),
+              36: (80.0, 60.0, None), 40: (70.0, 60.0, None), 44: (90.0, 60.0, None),
+              48: (60.0, 60.0, None), 52: (100.0, None, "radar"),
+              100: (95.0, 95.0, "radar"), 104: (96.0, 95.0, "radar"), 108: (97.0, 95.0, "radar"),
+              112: (98.0, 95.0, "radar"), 149: (50.0, None, None)}
+WIDE_ANALYSIS = {"best_24_ch": 1, "best_24_score": 90.0, "best_5_ch": 48, "best_5_score": 60.0,
+                 "width_5": 80, "radar_5": False, "best_5_radar_ch": 100,
+                 "best_5_radar_score": 95.0}
+
+
+def wide_stream(lines=WIDE_LINES, **analysis):
+    """One cycle's channel lines and analysis."""
+    return stream(*[("channel", {"ch": ch, "freq": freq_of(ch), "band": "2.4" if ch < 36 else "5",
+                                 "score": s, "wide_score": w, "pick_rule": r})
+                    for ch, (s, w, r) in lines.items()],
+                  ("analysis", dict(WIDE_ANALYSIS, **analysis)))
+
+
+class WideTest(unittest.TestCase):
+    def assertWide(self, events, what):
+        problems = wide_problems(events)
+        self.assertTrue(any(what in p for p in problems), problems)
+
+    def lines(self, **changed):
+        return {**WIDE_LINES, **{int(ch[2:]): v for ch, v in changed.items()}}
+
+    def test_valid(self):
+        self.assertEqual(wide_problems(wide_stream()), [])
+        # 160 MHz: 36's block holds radar channels, so all eight carry the radar rule.
+        wide = {ch: (100.0, 100.0, "radar") for ch in range(36, 68, 4)}
+        self.assertEqual(wide_problems(wide_stream(
+            {**wide, 100: (90.0, None, "radar")}, width_5=160, radar_5=True, best_5_ch=36,
+            best_5_score=100.0, best_5_radar_ch=36, best_5_radar_score=100.0, best_24_ch=None,
+            best_24_score=None)), [])
+        no_radar = {ch: v for ch, v in WIDE_LINES.items() if not 100 <= ch <= 112}
+        self.assertEqual(wide_problems(wide_stream(no_radar, best_5_radar_ch=None,
+                                                   best_5_radar_score=None)), [])
+
+    def test_channel_outside_any_block(self):
+        events = copy.deepcopy(EVENTS["basic-cycle.jsonl"])
+        i, ch36 = next((i, e) for i, e in enumerate(events)
+                       if type_of(e) == "channel" and e["ch"] == 36)
+        self.assertIsNotNone(ch36["wide_score"])
+        events.insert(i + 1, dict(ch36, ch=37, freq=5185))
+        self.assertEqual(wide_problems(events), [
+            "cycle 3 ch 37: wide_score %r, its block at 80 MHz gives None" % ch36["wide_score"]])
+        path = os.path.join(ROOT, "tests", "fixtures", "rescore", "dropped-ap.jsonl")
+        events = load_all([path])["dropped-ap.jsonl"]
+        i, ch36 = next((i, e) for i, e in enumerate(events)
+                       if type_of(e) == "channel" and e["ch"] == 36 and e["cycle"] == 2)
+        events.insert(i + 1, dict(ch36, ch=37, freq=5185))
+        self.assertEqual(wide_problems(events),
+                         ["cycle 2 ch 37: wide_score 58.3, its block at 20 MHz gives None"])
+
+    def test_5_wide_is_its_blocks_lowest(self):
+        self.assertWide(wide_stream(self.lines(ch36=(80.0, 59.0, None))),
+                        "ch 36: wide_score 59.0, its block at 80 MHz gives 60.0")
+        self.assertWide(wide_stream(self.lines(ch149=(50.0, 50.0, None))),
+                        "ch 149: wide_score 50.0, its block at 80 MHz gives None")
+
+    def test_5_radar_rule(self):
+        self.assertWide(wide_stream(self.lines(ch36=(80.0, 60.0, "radar"))),
+                        "ch 36: pick_rule 'radar' at 80 MHz, want None")
+        self.assertWide(wide_stream(self.lines(ch52=(100.0, None, None))),
+                        "ch 52: pick_rule None at 80 MHz, want 'radar'")
+        self.assertWide(wide_stream(width_5=160), "ch 36: pick_rule None at 160 MHz, want 'radar'")
+
+    def test_best_5(self):
+        for analysis in ({"best_5_score": 59.0}, {"best_5_ch": 149},
+                         {"best_5_ch": 100, "best_5_score": 95.0}, {"radar_5": True}):
+            self.assertWide(wide_stream(**analysis), "best_5_ch")
+
+    def test_best_5_radar(self):
+        no_radar = {ch: v for ch, v in WIDE_LINES.items() if not 100 <= ch <= 112}
+        for lines, analysis in ((WIDE_LINES, {"best_5_radar_score": 96.0}),
+                                (WIDE_LINES, {"best_5_radar_ch": None, "best_5_radar_score": None}),
+                                (no_radar, {})):
+            self.assertWide(wide_stream(lines, **analysis), "best_5_radar_ch")
+
+    def test_best_24_is_1_6_or_11(self):
+        self.assertWide(wide_stream(best_24_ch=3), "best_24_ch 3 isn't 1, 6 or 11")
+        no_1 = {ch: v for ch, v in WIDE_LINES.items() if ch != 1}
+        self.assertEqual(wide_problems(wide_stream(no_1, best_24_ch=3, best_24_score=95.0)), [])
+
+    def test_20_mhz_block_is_the_channel(self):
+        lines = {1: (90.0, 90.0, None), 36: (80.0, 80.0, None), 165: (50.0, 50.0, None)}
+        analysis = {"width_5": 20, "best_5_ch": 36, "best_5_score": 80.0,
+                    "best_5_radar_ch": None, "best_5_radar_score": None}
+        self.assertEqual(wide_problems(wide_stream(lines, **analysis)), [])
+        self.assertWide(wide_stream({**lines, 165: (50.0, 49.0, None)}, **analysis),
+                        "ch 165: wide_score 49.0, its block at 20 MHz gives 50.0")
+
+    def test_radar_pick_is_the_radar_best(self):
+        for changed in ({"best_5_radar_ch": 56}, {"best_5_ch": 60}):
+            events = copy.deepcopy(EVENTS["pick-cycles.jsonl"])
+            a = next(e for e in events if type_of(e) == "analysis" and e["cycle"] == 5)
+            self.assertEqual((a["best_5_ch"], a["best_5_radar_ch"]), (52, 52))
+            a.update(changed)
+            problems = wide_problems(events)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("has the radar rule, best_5_radar_ch is", problems[0])
+
+    def test_best_24_has_a_line(self):
+        events = copy.deepcopy(EVENTS["edge-cycle.jsonl"])
+        self.assertEqual({e["ch"] for e in events if type_of(e) == "channel"}, {6})
+        events[-1]["best_24_ch"] = 11
+        self.assertEqual(wide_problems(events),
+                         ["cycle %d: best_24_ch 11 has no channel line" % events[-1]["cycle"]])
+
+    def test_cycle_without_analysis_skipped(self):
+        events = wide_stream(self.lines(ch52=(100.0, 59.0, None)))[:-1]
+        self.assertEqual(wide_problems(events), [])
+        self.assertTrue(any("doesn't go with ch 52" in p for p in stream_problems(events)))
+
+    def test_lossy_cycle_not_checked(self):
+        events = wide_stream(self.lines(ch36=(80.0, 59.0, None)))
+        self.assertEqual(wide_problems(events[:2] + stream(("dropped", {})) + events[2:]), [])
+
 
 if __name__ == "__main__":
     unittest.main()

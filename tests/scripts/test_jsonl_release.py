@@ -250,7 +250,9 @@ class ReleaseProblemsTest(unittest.TestCase):
         lines = ['{"schema":2,"type":"scan","cycle":1,"mono_ms":1,"scan_ms":1,"ap_count":0,'
                  '"truncated":false}', "not json",
                  '{"schema":2,"type":"analysis","cycle":1,"best_24_ch":null,"best_24_score":null,'
-                 '"best_5_ch":null,"best_5_score":null,"excluded_bssid":null,"excluded_aps":0}',
+                 '"best_5_ch":null,"best_5_score":null,"excluded_bssid":null,"excluded_aps":0,'
+                 '"width_5":80,"width_5_assumed":true,"radar_5":false,"best_5_radar_ch":null,'
+                 '"best_5_radar_score":null}',
                  '{"schema":2,"type":"link","cycle":1,"connected":false,"wpa_state":"",'
                  '"bssid":null,"ssid":null,"freq":null,"rssi":null,"linkspeed":null}']
         current = load()

@@ -48,9 +48,13 @@ def cycle(n, **scan):
     return [(t, dict(kv, cycle=n, **(scan if t == "scan" else {}))) for t, kv in CYCLE]
 
 
-def model_cycle():
-    with open(os.path.join(JSONL, "model-cycle.jsonl"), encoding="utf-8") as f:
+def golden(name):
+    with open(os.path.join(JSONL, name), encoding="utf-8") as f:
         return f.read().splitlines()
+
+
+def model_cycle():
+    return golden("model-cycle.jsonl")
 
 
 def lines_of(events):
@@ -232,6 +236,22 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual([rescore.tenths_text(t) for t in (0, 5, 583, 1000)],
                          ["0.0", "0.5", "58.3", "100.0"])
 
+    def test_pick_line_parsed(self):
+        head = "ch 36 1000 - 0 0 0 0 0 0 1000\nbest 2.4 - -\nbest 5 36 1000\n"
+        self.assertEqual(rescore.parse_output(head + "pick 80 1 0 52 583\n")["pick"],
+                         {"width": 80, "assumed": True, "radar": False, "radar_best": (52, 583)})
+        self.assertIsNone(rescore.parse_output(head + "pick 40 0 1 - -\n")["pick"]["radar_best"])
+        with self.assertRaisesRegex(RuntimeError, "^wsa_rescore printed no pick line$"):
+            rescore.parse_output(head)
+        for text, bad in ((head + "pick 80 1 0 - -\npick 80 1 0 - -\n", "pick 80 1 0 - -"),
+                          (head + "pick 80 2 0 - -\n", "pick 80 2 0 - -"),
+                          (head + "pick 80 1 0 52 -\n", "pick 80 1 0 52 -"),
+                          (head + "pick 30 1 0 - -\n", "pick 30 1 0 - -"),
+                          (head + "pick 80 1 0 -\n", "pick 80 1 0 -")):
+            with self.assertRaises(RuntimeError) as cm:
+                rescore.parse_output(text)
+            self.assertEqual(str(cm.exception), "wsa_rescore printed %r" % bad)
+
     def test_missing_tool_fails_when_required(self):
         name = "test_rescore.ToolTest.test_country_tables"
         env = {k: v for k, v in os.environ.items()
@@ -285,10 +305,13 @@ class ToolTest(unittest.TestCase):
         ca, us = tool_channels(self, "CA", text), tool_channels(self, "US", text)
         self.assertEqual(sorted(set(us) - set(ca)), [120, 124, 128])
         self.assertEqual(set(ca) - set(us), set())
-        self.assertEqual([ca[ch] for ch in ca], [us[ch] for ch in ca])
+        # 116's 80 MHz block runs to 128, which only US allows, so only its wide score differs.
+        self.assertEqual([ca[ch] for ch in ca if ch != 116], [us[ch] for ch in ca if ch != 116])
+        self.assertEqual(ca[116][:10], us[116][:10])
+        self.assertEqual((ca[116][10], us[116][10]), ("-", "583"))
         # Only the -60 dBm radio on 5600 reaches 120 (the 40 MHz one is -90 there): weight
         # 30/30, so a load of 1 and 100 / (1 + 1 / 1.4) = 58.3.
-        self.assertEqual(us[120], "ch 120 583 radar 1 0 0 30 0 0".split())
+        self.assertEqual(us[120], "ch 120 583 radar 1 0 0 30 0 0 583".split())
 
     def test_country_00_rescores(self):
         events = stream(("start", {"country": "00"}), *cycle(1))
@@ -369,10 +392,12 @@ class ToolTest(unittest.TestCase):
                 (rescore.tenths_text(c["score_tenths"]), c["rule"], c["same_radios"],
                  c["cover_radios"], c["overlap_radios"],
                  rescore.load_text(c["same_n"]), rescore.load_text(c["cover_n"]),
-                 rescore.load_text(c["overlap_n"])),
+                 rescore.load_text(c["overlap_n"]),
+                 None if c["wide_tenths"] is None else rescore.tenths_text(c["wide_tenths"])),
                 ("%.1f" % e["score"], e["pick_rule"], e["same_radios"], e["cover_radios"],
                  e["overlap_radios"],
-                 "%.4f" % e["same_load"], "%.4f" % e["cover_load"], "%.4f" % e["overlap_load"]),
+                 "%.4f" % e["same_load"], "%.4f" % e["cover_load"], "%.4f" % e["overlap_load"],
+                 None if e["wide_score"] is None else "%.1f" % e["wide_score"]),
                 "ch %d" % e["ch"])
         a = next(e for e in events if e["type"] == "analysis")
         best = {band: (ch, t / 10) for band, (ch, t) in results[0]["rescored"]["best"].items()}
@@ -415,8 +440,8 @@ class ToolTest(unittest.TestCase):
                 ([line for line in lines if '"ch":153,' not in line], "ch 153: no channel line"),
                 ([line.replace('"same_load":1.0000,"cover_load":0.0000', '"same_load":0.9999,'
                                '"cover_load":0.0000') for line in lines], "ch 36"),
-                ([line.replace('"cover_load":0.8000,"overlap_load":0.0000}', '"cover_load":0.7999,'
-                               '"overlap_load":0.0000}') if '"ch":40,' in line else line
+                ([line.replace('"cover_load":0.8000,"overlap_load":0.0000,', '"cover_load":0.7999,'
+                               '"overlap_load":0.0000,') if '"ch":40,' in line else line
                   for line in lines], "ch 40"),
                 ([line.replace('"best_24_ch":1,', '"best_24_ch":11,') for line in lines],
                  "best 2.4"),
@@ -434,6 +459,61 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("cycle 7: reproduced", r.stdout)
 
+    def test_pick_cycles_reproduce(self):
+        _, results = self.rescored("pick-cycles.jsonl")
+        self.assertEqual([(r["cycle"], r["differences"]) for r in results],
+                         [(n, []) for n in range(1, 7)])
+        r = run_script(self, golden("pick-cycles.jsonl"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in range(1, 7):
+            self.assertIn("cycle %d: reproduced" % n, r.stdout)
+        self.assertIn("pick 5    capture 80 1 0 52 100.0  rescored 80 1 0 52 100.0", r.stdout)
+
+    def test_radar_pick_below_100(self):
+        events, results = self.rescored("radar-pick.jsonl", FIXTURES)
+        a = next(e for e in events if e["type"] == "analysis")
+        self.assertEqual((a["radar_5"], a["best_5_radar_ch"], a["best_5_radar_score"]),
+                         (True, 36, 58.3))
+        self.assertEqual(results[0]["rescored"]["pick"]["radar_best"], (36, 583))
+        self.assertEqual(results[0]["differences"], [])
+
+    def test_report_wide_column(self):
+        r = run_script(self, golden("pick-cycles.jsonl"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        rows = {int(f[0]): f for f in (line.split() for line in
+                                        lines[lines.index("cycle 2") + 2:lines.index("cycle 3")])
+                if f and f[0].isdigit()}
+        self.assertEqual(rows[40][1:3] + rows[40][10:], ["75.0", "75.0", "67.7"])
+        self.assertEqual(rows[165][10:], ["-"])
+
+    def test_pick_mismatch_fails(self):
+        lines = golden("pick-cycles.jsonl")
+
+        def change(head, old, new):
+            return [line.replace(old, new) if head in line else line for line in lines]
+
+        def analysis(n, old, new):
+            return change('"type":"analysis","cycle":%d,' % n, old, new)
+
+        for changed, n, difference in (
+                (change('"cycle":2,"ch":40,', '"wide_score":67.7}', '"wide_score":67.8}'),
+                 2, "ch 40"),
+                (change('"cycle":1,"ch":165,', '"wide_score":null}', '"wide_score":100.0}'),
+                 1, "ch 165"),
+                (analysis(6, '"width_5":40,', '"width_5":80,'), 6, "width_5"),
+                (analysis(4, '"width_5_assumed":false,', '"width_5_assumed":true,'),
+                 4, "width_5_assumed"),
+                (analysis(5, '"radar_5":true,', '"radar_5":false,'), 5, "radar_5"),
+                (analysis(4, '"best_5_radar_ch":100,', '"best_5_radar_ch":104,'),
+                 4, "best 5 radar"),
+                (analysis(4, '"best_5_radar_score":100.0}', '"best_5_radar_score":99.9}'),
+                 4, "best 5 radar")):
+            self.assertNotEqual(changed, lines, difference)
+            r = run_script(self, changed)
+            self.assertNotEqual(r.returncode, 0, difference)
+            self.assertIn("cycle %d: differs: %s\n" % (n, difference), r.stdout, difference)
+
     def test_unknown_types_and_keys_still_reproduce(self):
         changed = model_cycle()
         changed[1] = changed[1][:-1] + ',"later":1}'
@@ -450,6 +530,7 @@ class ToolTest(unittest.TestCase):
         rows = [line.split() for line in lines[lines.index("cycle 0") + 2:]]
         self.assertEqual(rows[0][:3], ["1", "25.9", "41.2"])
         self.assertIn("best 2.4  capture 6 87.0  rescored 6 63.6", r.stdout)
+        self.assertIn("pick 5    capture -  rescored 80 1 0 52 100.0\n", r.stdout)
 
     def test_truncated_still_scored(self):
         _, results = self.rescored("truncated.jsonl", FIXTURES)

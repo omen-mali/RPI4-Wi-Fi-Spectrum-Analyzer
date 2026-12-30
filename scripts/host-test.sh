@@ -16,8 +16,9 @@
 #   CONTAINER_RUNTIME  container | docker     (default: auto-detect)
 #   QNX_BUILD_IMAGE    image tag              (default: qnx800-build:latest)
 #
-# WSA_UPDATE_GOLDEN=1 rewrites tests/fixtures/jsonl instead of comparing. It
-# takes effect on Linux too, and on macOS it is passed into the container.
+# WSA_UPDATE_GOLDEN=1 rewrites test_events' goldens under tests/fixtures
+# instead of comparing. It takes effect on Linux too, and on macOS it is
+# passed into the container.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -85,11 +85,79 @@ load, 1.4, is the load that halves the score: one same radio at -60 dBm or stron
 of 1 and scores 58.3.
 
 The loads are added as whole thirtieths, so the result doesn't depend on the order of the scan. The
-score is rounded once, half up, to tenths, and that is the score printed and ranked. The best
-channel in each band is the highest score among the channels the pick rules allow (on 2.4 GHz only
-1, 6 and 11, on 5 GHz not a DFS channel, 52-144), and the lowest channel on a tie. When the rules
-allow none of a band's channels, all of them can be picked. Only channels the country (`-c`) allows
-are scored, but radios on other channels still load the channels they reach.
+score is rounded once, half up, to tenths, and that is the score printed and ranked. Only channels
+the country (`-c`) allows are scored, but radios on other channels still load the channels they
+reach. Each band's best channel follows in [step 6](#6-the-pick).
+
+### 6. The pick
+
+Each band's recommended channel, the pick, follows from the scores by rules. A rule never changes a
+score: it decides which channels can be picked. A `channel` line's `pick_rule` in `-j` names the
+rule the channel falls under, also in a scan where that rule lets it be picked.
+
+**2.4 GHz.** Only 1, 6 and 11, the channels clear of each other, can be picked. The others have
+the rule `not_1_6_11`. The pick is the highest score among them, then the lowest channel. When the
+country allows none of them, every channel can be picked.
+
+#### 5 GHz blocks
+
+A channel's block at a width (a channel block, not step 1's address block) is the standard group of
+20 MHz channels a network that wide uses. At 20 MHz the block is the channel. A wider block holds
+`width / 20` channels, 4 apart, from its start (52-64 at 80 MHz is 52, 56, 60 and 64):
+
+| Width | Blocks start at |
+| --- | --- |
+| 40 MHz | 36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157, 165, 173 |
+| 80 MHz | 36, 52, 100, 116, 132, 149, 165 |
+| 160 MHz | 36, 100, 149 |
+
+A channel can host a width when it is in a block at that width and the country allows every
+channel of the block. In CA, 116 and 165 can't host 40 or 80 MHz (120-128 and 169-177 aren't
+allowed), and at 160 MHz only 36-64 can be hosted.
+
+#### The 5 GHz pick
+
+The 5 GHz pick is made at one width: the connected router's when it is read, 80 MHz when it isn't,
+and a narrower one when no channel that can be picked hosts it.
+
+**The router's width.** The router's 5 GHz radio is the connected router's entries on 5 GHz channels
+(`same_router` in `-j`, `ch` not 0) on the frequency of its strongest one (the lower frequency on a
+tie). Its width is that of its strongest entry that has one, and a width reused from an earlier scan
+([step 1](#1-radios)) counts as read. When that width is 20, 40, 80 or 160 MHz, it is the matched
+width. Otherwise (no entry has a width, the scan shows no such entry, or the Pi isn't connected) the
+matched width is 80 MHz, assumed. A router seen in only some scans at a width other than 80 MHz can
+make the pick change from scan to scan.
+
+**Wide score.** A 5 GHz channel that can host the used width (the matched width, or a smaller one
+under No candidate) has a wide score, `wide_score` in `-j`: the lowest score among its block's
+channels. A channel that can't host the width has none and can't be picked.
+
+**Radar.** A channel has the rule `radar` when it is a [DFS channel](PLATFORM.md#wi-fi-channels)
+(52-144) or its block at the used width holds one (e.g. 36 at 160 MHz), whether or not it can host
+the width. Radar channels can be picked only when the router is on radar now, or when nothing else
+is left. The router is on radar when its 5 GHz radio's main channel is a DFS channel, or its block
+at the width read holds one (with an assumed width only the main channel counts). When the scan
+misses the router, a 5 GHz link on a DFS channel decides. The **radar pick** is the best-ranked
+channel with the rule that can host the used width. It is reported beside the pick
+(`best_5_radar_ch` in `-j`), and is the pick when the pick has the rule.
+
+**A neighbour's secondary.** A radio 40 MHz or wider has a secondary channel: the other channel of
+the 40 MHz pair that holds its main channel (40 for a radio on 36, 48 for one on 44). A channel is
+a neighbour's secondary when a radio of [step 1](#1-radios), at any level, has it as its
+secondary, and the channel has no AP of its own (`aps` 0, which doesn't count the connected
+router's entries). 802.11 says a new network shouldn't take as its primary channel an existing
+network's secondary 20 MHz channel on which no network beacons. A radio senses traffic on its
+secondary channels about 10 dB less sensitively than on its primary, so the neighbour would send
+over the new network more often.
+
+**Ranking.** The channels that can host the used width rank by the highest wide score, then not
+radar, then not a neighbour's secondary, then the highest score, then the lowest channel. The pick
+is the best-ranked one the radar rule allows, and `best_5_score` in `-j` is its wide score.
+
+**No candidate.** When no channel that can be picked hosts the width, the width halves, down to
+20 MHz. If there is still none, the search starts again at the matched width with radar allowed.
+The width the pick is made at is the used width, `width_5` in `-j`. A band with no channel left
+has no pick (null in `-j`).
 
 ### Constants
 
@@ -109,7 +177,9 @@ Per release:
 The `-j` `start` line carries the overlap factor, the half load and `score_model` (2), which
 changes when the formula's shape does.
 
-## Worked example
+## Worked examples
+
+### Scores
 
 Cycle 0 of [`pi-capture.jsonl`](../tests/fixtures/jsonl/pi-capture.jsonl), country CA. The capture
 has no widths, so every radio is 20 MHz. The Pi is connected on channel 5, and its router's two
@@ -133,6 +203,28 @@ one block, so one radio at -59 dBm. The radio on channel 157 at -88 dBm is 20 MH
     load    = 1
     score   = 100 / (1 + 1 / 1.4) = 58.33      -> 58.3
 
+### The pick
+
+Cycle 2 of [`pick-cycles.jsonl`](../tests/fixtures/jsonl/pick-cycles.jsonl), country CA. The Pi
+isn't connected, so the width is 80 MHz, assumed. Two 80 MHz radios span 36-48 (centre 5210 MHz):
+one on 36 at -85 dBm and one on 44 at -70 dBm. After the 6 dB width loss their wide transmitters
+are at -91 and -76 dBm, so only the second covers the block, at 14/30, and the first adds only its
+20 MHz weight of 5/30 on 36.
+
+    36   same 5/30 + cover 14/30   load 0.633   score 68.9
+    40   cover 14/30               load 0.467   score 75.0
+    44   same 20/30                load 0.667   score 67.7
+    48   cover 14/30               load 0.467   score 75.0
+
+The block's wide score is its lowest score, 67.7, and all four channels have it. No other block
+that can be picked does better: 149-161 has 58.3 from a radio on 157, 116 and 165 can't host
+80 MHz, and the DFS blocks have the `radar` rule. 40 is the secondary of the radio on 36 and 48 that
+of the radio on 44, and neither has an AP, so both are passed over despite the best scores. 36
+beats 44 by its own score, 68.9 to 67.7. The radar pick is 52: 52-64, 100-112 and 132-144 all have
+100.0, and 52 is the lowest. The log line reads:
+
+    Analysis complete: Best 2.4GHz=ch1 (score=100.0), Best 5GHz=ch36 at 80 MHz assumed (score=67.7), radar ch52 (score=100.0)
+
 ## What the score doesn't track
 
 - Airtime, throughput, collisions and retransmissions: how busy each AP is, and the Pi's own
@@ -144,8 +236,9 @@ one block, so one radio at -59 dBm. The radio on channel 157 at -88 dBm is 20 MH
 - Which networks share a radio, beyond their address block: one radio's networks in different
   blocks count more than once, and two APs of one make in one block on the same frequency count
   once.
-- Earlier scans: each scan is scored on its own, except that a width can be reused from one.
-- Wider channels: only 20 MHz channels are scored, and no width is recommended (#46).
+- Earlier scans: each scan is scored and picked on its own, except that a width can be reused from
+  one.
+- Wider channels: the pick matches the router's width, and no width is recommended (#46).
 
 ## Rebuilding a score
 
@@ -158,8 +251,8 @@ channel 44 has `same_load` 0.5000, `cover_load` 0.8000 and `overlap_load` 0.5000
 
 ## Re-scoring a capture
 
-To check the worked example, run `scripts/rescore.sh tests/fixtures/jsonl/pi-capture.jsonl`
-([usage](../README.md#re-scoring-a-capture)).
+To check the worked examples, run `scripts/rescore.sh` on `tests/fixtures/jsonl/pi-capture.jsonl`
+and on `tests/fixtures/jsonl/pick-cycles.jsonl` ([usage](../README.md#re-scoring-a-capture)).
 
 ## Changes
 

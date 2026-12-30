@@ -56,4 +56,5 @@ leaves out of `SIGNAL_POLL` in [JSON-OUTPUT.md](JSON-OUTPUT.md#events).
   ([SCORING.md](SCORING.md#2-a-radios-strength-on-a-channel)). The ranges are UNII-1 (36-48),
   UNII-2 (52-64), UNII-2e (100-144) and UNII-3 (149-165). The analyzer also knows UNII-4 (169-177)
   and allows it in no country.
-- 52-144 are DFS channels: an AP on one must move off when it detects radar.
+- 52-144 are DFS channels: an AP on one must move off when it detects radar
+  ([how the pick treats them](SCORING.md#6-the-pick)).

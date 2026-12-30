@@ -31,7 +31,7 @@ The scanner hands each scan to the analyzer through a shared `scan_buffer_t`, gu
 priority-inheriting mutex and a condition variable.
 
 Why it's built this way (schedule, logger, priorities, tests and CI) is in [docs/DESIGN.md](docs/DESIGN.md).
-How a channel is scored is in [docs/SCORING.md](docs/SCORING.md).
+How a channel is scored and picked is in [docs/SCORING.md](docs/SCORING.md).
 
 ## Prerequisites
 
@@ -211,9 +211,11 @@ scripts/rescore.sh tests/fixtures/jsonl/pi-widths.jsonl   # [--country CC] captu
 ```
 
 It runs each whole cycle of a `-j` capture through the analyzer's scoring (`tests/tools/rescore.c`)
-and prints each channel's score from the capture beside the re-scored one and its parts. A schema 1
-capture shows model 1 beside model 2. The exit status is 1 when no cycle is whole, or when a schema
-2 capture doesn't reproduce itself. Like `host-test.sh`, it runs in the build image on macOS.
+and prints the capture's values beside the re-scored ones: each channel's score, its parts and its
+`wide` score, each band's best channel, and a `pick` line (the 5 GHz width, whether it was assumed,
+the radar state and the radar pick). A schema 1 capture shows model 1 beside model 2. The exit
+status is 1 when no cycle is whole, or when a schema 2 capture doesn't reproduce itself. Like
+`host-test.sh`, it runs in the build image on macOS.
 
 ### Hosted CI (GitHub Actions)
 
@@ -276,7 +278,7 @@ upgrading asks of you, not how big the change was. What it protects:
 
 - the app's options, defaults, regulatory tables and log line format
 - the [`-j` event format](docs/JSON-OUTPUT.md#changes)
-- what the [channel score](docs/SCORING.md#changes) measures
+- what the [channel score](docs/SCORING.md#changes) measures, and the pick's rules
 - the documented scripts: their names, options, `local.env` keys and release asset names
 - what the target needs: QNX version, `/boot` settings, root abilities
 
@@ -353,7 +355,7 @@ committing it.
 │   ├── jsonl.schema.json             The -j format as JSON Schema
 │   ├── PLATFORM.md                   Hardware, wpa_supplicant, QNX and Wi-Fi background
 │   ├── QNX-TARGET.md                 Quirks of the QNX Quick Start image
-│   └── SCORING.md                    How a channel is scored
+│   └── SCORING.md                    How a channel is scored and picked
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
 ├── scripts/
@@ -422,7 +424,7 @@ committing it.
 
 ## Extending the Project
 
-- **Width recommendation**: Recommend a width, or a wide channel, on each band, not only a 20 MHz channel (#46).
+- **Width recommendation**: Recommend a width, or a width and channel together, instead of matching the router's width (#46).
 - **On-device display**: Show channel use live with QNX Screen or ncurses. For a UI elsewhere, read the `-j` events.
 - **System log**: Send the log to QNX slogger2 instead of stderr, so it persists.
 - **Network or IPC interface**: Serve results from a QNX resource manager or a small HTTP server.

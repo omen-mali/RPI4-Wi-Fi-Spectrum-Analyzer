@@ -30,7 +30,7 @@ case "${1:-}" in
     -*) usage ;;
 esac
 [ $# -eq 1 ] || usage
-[ -f "$1" ] && [ -r "$1" ] || die "can't read capture '$1'"
+{ [ -f "$1" ] && [ -r "$1" ]; } || die "can't read capture '$1'"
 # The file itself is resolved, so a link to a file elsewhere mounts the target's folder.
 # Each step resolves its folder physically, as the kernel follows the link: a logical
 # cd turns "link/.." into the folder holding the link, not the target's parent.

@@ -9,6 +9,7 @@
 #include "events.h"
 #include "logger.h"
 #include "scan_parse.h"
+#include "score_model.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -130,9 +131,11 @@ void events_start(const char *iface, const char *country,
         return;
     }
     emit("start", ",\"version\":\"%s\",\"iface\":%s,\"country\":%s,"
-         "\"radio_country\":%s,\"period_ms\":%u,\"wake_tolerance_ns\":%u}",
+         "\"radio_country\":%s,\"period_ms\":%u,\"wake_tolerance_ns\":%u,"
+         "\"score_model\":%d,\"overlap_factor\":%g,\"half_load\":%g}",
          APP_VERSION, json_str(ifs, iface), json_str(cs, country),
-         json_str(rcs, radio_country), period_ms, wake_tolerance_ns);
+         json_str(rcs, radio_country), period_ms, wake_tolerance_ns, SCORE_MODEL,
+         SCORE_OVERLAP_FACTOR, SCORE_HALF_LOAD);
 }
 
 /** @return How many entries are on the connected AP's router (left out of scoring). */
@@ -183,46 +186,88 @@ static void emit_link(const link_info_t *l, unsigned long long cycle)
          json_int(speed, sizeof(speed), signal, l->linkspeed_mbps));
 }
 
+/** A score in tenths as N.N. Formatting the float could round half-way values differently. */
+static const char *tenths_str(char *buf, size_t size, int32_t tenths)
+{
+    const uint32_t mag = tenths < 0 ? 0u - (uint32_t)tenths : (uint32_t)tenths;
+
+    snprintf(buf, size, "%s%u.%u", tenths < 0 ? "-" : "", (unsigned)(mag / 10u),
+             (unsigned)(mag % 10u));
+    return buf;
+}
+
+/** A load numerator over SCORE_SPAN, rounded to four decimals: n / 30 is never half-way. */
+static const char *load_str(char *buf, size_t size, uint32_t n)
+{
+    const uint64_t t = ((uint64_t)n * 10000u + SCORE_SPAN / 2) / SCORE_SPAN;
+
+    snprintf(buf, size, "%llu.%04u", (unsigned long long)(t / 10000u),
+             (unsigned)(t % 10000u));
+    return buf;
+}
+
+static const char *pick_rule_json(uint8_t rule)
+{
+    switch (rule) {
+    case PICK_RULE_RADAR:
+        return "\"radar\"";
+    case PICK_RULE_NOT_1_6_11:
+        return "\"not_1_6_11\"";
+    default:
+        return "null";
+    }
+}
+
 static void emit_channels(const analysis_result_t *r, unsigned long long cycle)
 {
     for (size_t i = 0; i < r->channel_count; i++) {
         const channel_metric_t *m = &r->channels[i];
-        char avg[8], max[8];
+        char avg[8], max[8], score[16], wide[16];
+        char same[24], cover[24], overlap[24];
 
         emit("channel", ",\"cycle\":%llu,\"ch\":%u,\"freq\":%u,\"band\":\"%s\","
-             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%.1f}",
+             "\"aps\":%u,\"avg_dbm\":%s,\"max_dbm\":%s,\"score\":%s,\"pick_rule\":%s,"
+             "\"same_radios\":%u,\"cover_radios\":%u,"
+             "\"overlap_radios\":%u,\"same_load\":%s,\"cover_load\":%s,"
+             "\"overlap_load\":%s,\"wide_score\":%s}",
              cycle, (unsigned)m->channel_number, (unsigned)m->freq_mhz,
              band_name(m->band, m->freq_mhz), (unsigned)m->ap_count,
              json_int(avg, sizeof(avg), m->ap_count > 0, m->avg_signal_dbm),
              json_int(max, sizeof(max), m->ap_count > 0, m->max_signal_dbm),
-             (double)m->score);
+             tenths_str(score, sizeof(score), m->score_tenths),
+             pick_rule_json(m->pick_rule),
+             (unsigned)m->same_radios, (unsigned)m->cover_radios,
+             (unsigned)m->overlap_radios, load_str(same, sizeof(same), m->same_n),
+             load_str(cover, sizeof(cover), m->cover_n),
+             load_str(overlap, sizeof(overlap), m->overlap_n),
+             m->wide_tenths == WIDE_NONE ? "null" : tenths_str(wide, sizeof(wide), m->wide_tenths));
     }
 }
 
-/** A best score, or null for channel 0 (no candidate in the band). */
-static const char *best_score(char *buf, size_t size, uint8_t ch, float s)
+/** A best score, or null for channel 0 (no candidate). */
+static const char *best_score(char *buf, size_t size, uint8_t ch, int32_t tenths)
 {
-    if (ch == 0) {
-        return "null";
-    }
-    snprintf(buf, size, "%.1f", (double)s);
-    return buf;
+    return ch == 0 ? "null" : tenths_str(buf, size, tenths);
 }
 
 static void emit_analysis(const scan_buffer_t *scan, const analysis_result_t *r,
                           unsigned long long cycle, size_t excluded)
 {
-    char c24[8], s24[32], c5[8], s5[32], bs[JSON_STR_MAX];
+    char c24[8], s24[32], c5[8], s5[32], bs[JSON_STR_MAX], cr[8], sr[32];
 
     emit("analysis", ",\"cycle\":%llu,\"best_24_ch\":%s,\"best_24_score\":%s,"
          "\"best_5_ch\":%s,\"best_5_score\":%s,\"excluded_bssid\":%s,"
-         "\"excluded_aps\":%zu}",
+         "\"excluded_aps\":%zu,\"width_5\":%u,\"width_5_assumed\":%s,\"radar_5\":%s,"
+         "\"best_5_radar_ch\":%s,\"best_5_radar_score\":%s}",
          cycle,
          json_int(c24, sizeof(c24), r->best_channel_2_4ghz != 0, r->best_channel_2_4ghz),
-         best_score(s24, sizeof(s24), r->best_channel_2_4ghz, r->best_score_2_4ghz),
+         best_score(s24, sizeof(s24), r->best_channel_2_4ghz, r->best_tenths_2_4ghz),
          json_int(c5, sizeof(c5), r->best_channel_5ghz != 0, r->best_channel_5ghz),
-         best_score(s5, sizeof(s5), r->best_channel_5ghz, r->best_score_5ghz),
-         json_str(bs, scan->link.connected ? scan->link.bssid : NULL), excluded);
+         best_score(s5, sizeof(s5), r->best_channel_5ghz, r->best_tenths_5ghz),
+         json_str(bs, scan->link.connected ? scan->link.bssid : NULL), excluded,
+         (unsigned)r->width_5ghz, json_bool(r->width_5ghz_assumed), json_bool(r->radar_5ghz),
+         json_int(cr, sizeof(cr), r->radar_channel_5ghz != 0, r->radar_channel_5ghz),
+         best_score(sr, sizeof(sr), r->radar_channel_5ghz, r->radar_tenths_5ghz));
 }
 
 static void emit_overrun(uint32_t skipped, uint64_t total)

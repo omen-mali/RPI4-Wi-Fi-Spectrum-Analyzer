@@ -3,9 +3,9 @@
  * @brief The asynchronous logger's ring and writer thread (see logger.h).
  *
  * Callers format their line without a lock, then copy it into the ring under
- * the mutex. The writer does all I/O outside the mutex, so a slow sink (a log
- * file on the SD card, say) never holds up a caller. It flushes when the ring
- * runs empty.
+ * the mutex. The writer does all I/O outside the mutex, so a slow sink (e.g.
+ * a log file on the SD card) never holds up a caller. It flushes when the
+ * ring runs empty.
  */
 
 #include "logger.h"

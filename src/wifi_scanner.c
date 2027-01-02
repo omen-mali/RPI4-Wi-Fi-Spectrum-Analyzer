@@ -60,6 +60,7 @@
 #include "ap_ies.h"
 #include "scan_parse.h"
 #include "schedule.h"
+#include "width_cache.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +69,6 @@
 #include <time.h>
 #include <poll.h>
 #include <pthread.h>
-#include <stdatomic.h>
 
 /*
  * The SDP's header must match libwpactrl-2.11 (WPA_SUPPLICANT_VERSION in
@@ -115,13 +115,14 @@ struct wifi_scanner {
     /** Results are parsed here without the mutex, which keeps the locked copy
         into shared_buffer (and any priority-inheritance boost) short. */
     scan_result_t     staging[MAX_SCAN_RESULTS];
+    uint8_t           width_read[MAX_SCAN_RESULTS];  /**< 1 where query_widths() read staging[i] */
+    width_cache_t     width_cache;
 
     uint32_t          period_ms;
     uint64_t          cycles;         /**< Completed schedule slots */
     uint64_t          overruns;       /**< Slots skipped because a cycle ran past its deadline */
     int64_t           max_lateness_ns; /**< Worst wake-up lateness vs. deadline */
     uint32_t          wake_tolerance_ns; /**< 0: tick-aligned sleep, else high-res timer */
-    atomic_int        width_queries;  /**< Nonzero: ask each AP's elements. Set from any thread */
 
     volatile int      running;
 };
@@ -473,9 +474,12 @@ static int query_link(wifi_scanner_t *scanner, char *reply, link_info_t *out)
  * remaining entries unknown: a stalled wpa_supplicant would otherwise cost a
  * 10 s timeout per request. An empty reply (an AP wpa_supplicant no longer
  * knows) is no failure.
+ *
+ * @param read  Receives @p count flags, 1 where a nonzero width was read.
  */
 static void query_widths(wifi_scanner_t *scanner, char *reply,
-                         scan_result_t *entries, size_t count, int link_failed)
+                         scan_result_t *entries, uint8_t *read, size_t count,
+                         int link_failed)
 {
     const char     *stop = NULL;
     struct timespec first = { 0, 0 };
@@ -483,6 +487,7 @@ static void query_widths(wifi_scanner_t *scanner, char *reply,
     size_t          known = 0;
     size_t          i;
 
+    memset(read, 0, count);
     if (link_failed) {
         stop = "link query failed";
     }
@@ -516,6 +521,7 @@ static void query_widths(wifi_scanner_t *scanner, char *reply,
             ap_ies_from_bss_reply(reply, entries[i].bssid, entries[i].freq_mhz,
                                   &entries[i].ies) == 0 &&
             entries[i].ies.width_mhz != 0) {
+            read[i] = 1;
             known++;
         }
     }
@@ -570,7 +576,6 @@ wifi_scanner_t *wifi_scanner_init(const char *ctrl_path,
     scanner->buffer_cond   = buffer_cond;
     scanner->period_ms     = period_ms;
     scanner->running       = 1;
-    atomic_init(&scanner->width_queries, 0);
 
     scanner->ctrl_conn = wpa_ctrl_open(scanner->ctrl_path);
     if (!scanner->ctrl_conn) {
@@ -629,13 +634,6 @@ int wifi_scanner_set_wake_tolerance(wifi_scanner_t *scanner, uint32_t tolerance_
 #endif
     scanner->wake_tolerance_ns = tolerance_ns;
     return 0;
-}
-
-void wifi_scanner_set_width_queries(wifi_scanner_t *scanner, int on)
-{
-    if (scanner) {
-        atomic_store(&scanner->width_queries, on != 0);
-    }
 }
 
 int wifi_scanner_get_country(wifi_scanner_t *scanner, char *out, size_t out_len)
@@ -769,8 +767,11 @@ void *wifi_scanner_run(void *arg)
             /* Parsed rows are in staging now, so reply is free again. */
             int             link_failed = query_link(scanner, reply, &link) != 0;
 
-            if (atomic_load(&scanner->width_queries)) {
-                query_widths(scanner, reply, scanner->staging, count, link_failed);
+            query_widths(scanner, reply, scanner->staging, scanner->width_read, count,
+                         link_failed);
+            if (count > 0) {
+                width_cache_apply(&scanner->width_cache, scanner->staging,
+                                  scanner->width_read, count);
             }
 
             pthread_mutex_lock(scanner->buffer_mutex);

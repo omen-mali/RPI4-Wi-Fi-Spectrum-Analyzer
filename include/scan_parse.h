@@ -79,4 +79,13 @@ unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link);
 /** Whether scan_router_flags() has SCAN_SAME_ROUTER. */
 int scan_is_same_router(const scan_result_t *e, const link_info_t *link);
 
+/** @return 1 when @p bssid parses into @p out, else 0. */
+int scan_parse_bssid(const char *bssid, unsigned char out[6]);
+
+/** @return 1 when two parsed BSSIDs sit in one block, as in scan_same_block(). */
+int scan_block_equal(const unsigned char a[6], const unsigned char b[6]);
+
+/** @return 1 when both BSSIDs parse and sit in one block (octets 2 to 5 equal, last octet's high nibble equal), else 0. */
+int scan_same_block(const char *bssid_a, const char *bssid_b);
+
 #endif /* WIFI_SPECTRUM_SCAN_PARSE_H */

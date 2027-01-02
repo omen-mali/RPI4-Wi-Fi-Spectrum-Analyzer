@@ -1,28 +1,25 @@
 /**
  * @file channel_analyzer.c
- * @brief Channel scoring. Higher is better, see score_channels().
+ * @brief Channel scoring and selection. Higher scores are better.
  *
- * Only 20 MHz channels are scored. Wider ones would need the combined
- * interference of their bonded channels.
+ * Each 20 MHz channel is scored alone. A wider block is rated by the lowest
+ * score among its channels (wide_tenths).
  */
 
 #include "channel_analyzer.h"
+#include "channel_pick.h"
 #include "channel_table.h"
 #include "events.h"
 #include "logger.h"
 #include "scan_parse.h"
+#include "score_model.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 #include <pthread.h>
 
-/* Starting values, not tuned against measurements. */
-#define W_AP_COUNT         50.0f    /* fewer APs on the channel */
-#define W_SIGNAL_STRENGTH  30.0f    /* weaker APs on the channel */
-#define W_OVERLAP_PENALTY  10.0f    /* 2.4 GHz: per AP on an overlapping channel */
-#define W_NON_OVERLAP_BONUS 15.0f   /* 2.4 GHz: channels 1, 6 and 11 */
-#define W_NON_DFS_BONUS 5.0f        /* 5 GHz: radar can't force the AP off it */
+#define TENTHS 10.0
 
 struct channel_analyzer {
     const regdomain_t *regdomain;
@@ -51,7 +48,7 @@ static void fill_channel_metric(channel_metric_t *metric,
     metric->ap_count       = 0;
     metric->avg_signal_dbm = 0;
     metric->max_signal_dbm = -128;
-    metric->score          = 0.0f;
+    metric->score_tenths   = 0;
 
     for (size_t ap = 0; ap < scan_data->count; ap++) {
         if (scan_data->entries[ap].freq_mhz == info->center_freq_mhz &&
@@ -74,8 +71,7 @@ static void fill_channel_metric(channel_metric_t *metric,
  * @brief Aggregate scan results into per-channel metrics.
  *
  * Only channels the regulatory domain permits are included, so only they can
- * be recommended. APs on other channels still count toward the 2.4 GHz overlap
- * penalty, which reads the raw scan.
+ * be recommended. Radios on other channels still load the channels they reach.
  */
 static void compute_channel_metrics(const regdomain_t *regdomain,
                                     const scan_buffer_t *scan_data,
@@ -101,88 +97,30 @@ static void compute_channel_metrics(const regdomain_t *regdomain,
     *channel_count = idx;
 }
 
-static int is_non_overlapping_24ghz(uint8_t channel)
+static void score_channel(channel_metric_t *m, const score_radio_t *radios, size_t count)
 {
-    return (channel == 1 || channel == 6 || channel == 11);
-}
+    for (size_t i = 0; i < count; i++) {
+        uint8_t weight;
 
-static int is_non_dfs_5ghz(uint8_t channel)
-{
-    return (channel < 52 || channel > 144);
-}
-
-/**
- * @brief Overlap penalty for a 2.4 GHz channel, before W_OVERLAP_PENALTY.
- *
- * Channels are 5 MHz apart but about 22 MHz wide, so channel N overlaps N-4 to
- * N+4. APs on channel N itself count in ap_count instead.
- */
-static float compute_overlap_penalty(uint8_t target_channel,
-                                     const scan_buffer_t *scan_data)
-{
-    float penalty = 0.0f;
-
-    for (size_t i = 0; i < scan_data->count; i++) {
-        if (scan_data->entries[i].band != BAND_2_4_GHZ) continue;
-
-        int ch_diff = abs((int)target_channel - (int)scan_data->entries[i].channel);
-
-        if (ch_diff > 0 && ch_diff <= 4 &&
-            !scan_is_same_router(&scan_data->entries[i], &scan_data->link)) {
-            float proximity = (5.0f - (float)ch_diff) / 5.0f;
-            penalty += proximity;
+        switch (score_radio_on_channel(&radios[i], m->freq_mhz, &weight)) {
+        case SCORE_SAME:
+            m->same_radios++;
+            m->same_n += weight;
+            break;
+        case SCORE_COVER:
+            m->cover_radios++;
+            m->cover_n += weight;
+            break;
+        case SCORE_OVERLAP:
+            m->overlap_radios++;
+            m->overlap_n += weight;
+            break;
+        case SCORE_NONE:
+        default:
+            break;
         }
     }
-
-    return penalty;
-}
-
-static void score_channels(channel_metric_t *metrics, size_t channel_count,
-                           const scan_buffer_t *scan_data)
-{
-    for (size_t i = 0; i < channel_count; i++) {
-        float score = 0.0f;
-
-        score += W_AP_COUNT * (1.0f / (1.0f + (float)metrics[i].ap_count));
-        score += W_SIGNAL_STRENGTH * (1.0f / (1.0f + (float)abs(metrics[i].avg_signal_dbm)));
-
-        if (metrics[i].band == BAND_2_4_GHZ) {
-            float penalty = compute_overlap_penalty(metrics[i].channel_number, scan_data);
-            score -= W_OVERLAP_PENALTY * penalty;
-
-            if (is_non_overlapping_24ghz(metrics[i].channel_number)) {
-                score += W_NON_OVERLAP_BONUS;
-            }
-        } else if (metrics[i].band == BAND_5_GHZ) {
-            if (is_non_dfs_5ghz(metrics[i].channel_number)) {
-                score += W_NON_DFS_BONUS;
-            }
-        }
-
-        metrics[i].score = score;
-    }
-}
-
-static void find_best_channels(analysis_result_t *result)
-{
-    result->best_score_2_4ghz = -1e9f;
-    result->best_score_5ghz   = -1e9f;
-    result->best_channel_2_4ghz = 0;
-    result->best_channel_5ghz   = 0;
-
-    for (size_t i = 0; i < result->channel_count; i++) {
-        channel_metric_t *m = &result->channels[i];
-
-        if (m->band == BAND_2_4_GHZ && m->score > result->best_score_2_4ghz) {
-            result->best_score_2_4ghz   = m->score;
-            result->best_channel_2_4ghz = m->channel_number;
-        }
-
-        if (m->band == BAND_5_GHZ && m->score > result->best_score_5ghz) {
-            result->best_score_5ghz   = m->score;
-            result->best_channel_5ghz = m->channel_number;
-        }
-    }
+    m->score_tenths = score_tenths_from_loads(m->same_n, m->cover_n, m->overlap_n);
 }
 
 /* =========================================================================
@@ -193,10 +131,16 @@ void channel_analyzer_analyze(const regdomain_t *regdomain,
                               const scan_buffer_t *scan,
                               analysis_result_t *out)
 {
+    score_radio_t      radios[MAX_SCAN_RESULTS];
+    const size_t       radio_count = score_group_radios(scan, radios, MAX_SCAN_RESULTS);
+    const pick_width_t width = pick_router_width(scan);
+
     memset(out, 0, sizeof(*out));
     compute_channel_metrics(regdomain, scan, out->channels, &out->channel_count);
-    score_channels(out->channels, out->channel_count, scan);
-    find_best_channels(out);
+    for (size_t i = 0; i < out->channel_count; i++) {
+        score_channel(&out->channels[i], radios, radio_count);
+    }
+    channel_pick(out, &width, radios, radio_count);
 }
 
 channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
@@ -242,6 +186,40 @@ channel_analyzer_t *channel_analyzer_init(const regdomain_t *regdomain,
 
     LOG_INF("Channel analyzer initialized");
     return analyzer;
+}
+
+static void log_analysis(const analysis_result_t *r)
+{
+    char radar[48] = "";
+
+    if (r->radar_channel_5ghz != 0 && r->radar_channel_5ghz != r->best_channel_5ghz) {
+        snprintf(radar, sizeof(radar), ", radar ch%u (score=%.1f)", r->radar_channel_5ghz,
+                 (double)r->radar_tenths_5ghz / TENTHS);
+    }
+    LOG_INF("Analysis complete: Best 2.4GHz=ch%u (score=%.1f), "
+            "Best 5GHz=ch%u at %u MHz%s (score=%.1f)%s",
+            r->best_channel_2_4ghz, (double)r->best_tenths_2_4ghz / TENTHS,
+            r->best_channel_5ghz, r->width_5ghz, r->width_5ghz_assumed ? " assumed" : "",
+            (double)r->best_tenths_5ghz / TENTHS, radar);
+}
+
+static void log_channels(const analysis_result_t *r)
+{
+    for (size_t i = 0; i < r->channel_count; i++) {
+        const channel_metric_t *m = &r->channels[i];
+        char                    wide[16] = "-";
+
+        if (m->wide_tenths != WIDE_NONE) {
+            snprintf(wide, sizeof(wide), "%.1f", (double)m->wide_tenths / TENTHS);
+        }
+        LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, same=%.4f cover=%.4f "
+                "overlap=%.4f, score=%.1f, wide=%s",
+                m->channel_number, m->freq_mhz,
+                m->band == BAND_2_4_GHZ ? "2.4G" : "5G",
+                m->ap_count, m->avg_signal_dbm,
+                (double)m->same_n / SCORE_SPAN, (double)m->cover_n / SCORE_SPAN,
+                (double)m->overlap_n / SCORE_SPAN, (double)m->score_tenths / TENTHS, wide);
+    }
 }
 
 static void unlock_mutex(void *mutex)
@@ -295,22 +273,9 @@ void *channel_analyzer_run(void *arg)
         analyzer->has_result = 1;
         pthread_mutex_unlock(&analyzer->result_mutex);
 
-        LOG_INF("Analysis complete: Best 2.4GHz=ch%u (score=%.1f), "
-                "Best 5GHz=ch%u (score=%.1f)",
-                result.best_channel_2_4ghz, result.best_score_2_4ghz,
-                result.best_channel_5ghz, result.best_score_5ghz);
-
+        log_analysis(&result);
         events_cycle(&local_copy, skipped, &result);
-
-        for (size_t i = 0; i < result.channel_count; i++) {
-            LOG_DBG("  Ch %3u (%u MHz) [%s]: APs=%u, avg=%ddBm, score=%.1f",
-                    result.channels[i].channel_number,
-                    result.channels[i].freq_mhz,
-                    result.channels[i].band == BAND_2_4_GHZ ? "2.4G" : "5G",
-                    result.channels[i].ap_count,
-                    result.channels[i].avg_signal_dbm,
-                    result.channels[i].score);
-        }
+        log_channels(&result);
     }
 
     LOG_INF("Analyzer thread exiting");

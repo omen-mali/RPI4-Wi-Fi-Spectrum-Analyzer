@@ -1,0 +1,17 @@
+{"schema":1,"type":"start","version":"2.1.0","iface":"bcm0","country":"CA","radio_country":"CA","period_ms":10000,"wake_tolerance_ns":0}
+{"schema":1,"type":"scan","cycle":1,"mono_ms":10000,"scan_ms":4000,"ap_count":2,"truncated":false}
+{"schema":1,"type":"ap","cycle":1,"bssid":"02:00:00:00:01:10","ssid":"net-01","freq":2437,"ch":6,"band":"2.4","dbm":-50,"own":false,"same_radio":false,"same_router":false,"width":20,"center":2437,"stations":null,"utilization":null}
+{"schema":1,"type":"ap","cycle":1,"bssid":"02:00:00:00:02:10","ssid":"net-02","freq":5180,"ch":36,"band":"5","dbm":-60,"own":false,"same_radio":false,"same_router":false,"width":null,"center":null,"stations":null,"utilization":null}
+{"schema":1,"type":"link","cycle":1,"connected":false,"wpa_state":"SCANNING","bssid":null,"ssid":null,"freq":null,"rssi":null,"linkspeed":null}
+{"schema":1,"type":"channel","cycle":1,"ch":1,"freq":2412,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":61.2}
+{"schema":1,"type":"channel","cycle":1,"ch":6,"freq":2437,"band":"2.4","aps":1,"avg_dbm":-50,"max_dbm":-50,"score":40.5}
+{"schema":1,"type":"channel","cycle":1,"ch":36,"freq":5180,"band":"5","aps":1,"avg_dbm":-60,"max_dbm":-60,"score":52.0}
+{"schema":1,"type":"analysis","cycle":1,"best_24_ch":1,"best_24_score":61.2,"best_5_ch":36,"best_5_score":52.0,"excluded_bssid":null,"excluded_aps":0}
+{"schema":1,"type":"scan","cycle":2,"mono_ms":20000,"scan_ms":4000,"ap_count":2,"truncated":false}
+{"schema":1,"type":"ap","cycle":2,"bssid":"02:00:00:00:01:10","ssid":"net-01","freq":2437,"ch":6,"band":"2.4","dbm":-50,"own":false,"same_radio":false,"same_router":false,"width":20,"center":2437,"stations":null,"utilization":null}
+{"schema":1,"type":"ap","cycle":2,"bssid":"02:00:00:00:02:10","ssid":"net-02","freq":5180,"ch":36,"band":"5","dbm":-60,"own":false,"same_radio":false,"same_router":false,"width":80,"center":5210,"stations":null,"utilization":null}
+{"schema":1,"type":"link","cycle":2,"connected":false,"wpa_state":"SCANNING","bssid":null,"ssid":null,"freq":null,"rssi":null,"linkspeed":null}
+{"schema":1,"type":"channel","cycle":2,"ch":1,"freq":2412,"band":"2.4","aps":0,"avg_dbm":null,"max_dbm":null,"score":61.2}
+{"schema":1,"type":"channel","cycle":2,"ch":6,"freq":2437,"band":"2.4","aps":1,"avg_dbm":-50,"max_dbm":-50,"score":40.5}
+{"schema":1,"type":"channel","cycle":2,"ch":36,"freq":5180,"band":"5","aps":1,"avg_dbm":-60,"max_dbm":-60,"score":52.0}
+{"schema":1,"type":"analysis","cycle":2,"best_24_ch":1,"best_24_score":61.2,"best_5_ch":36,"best_5_score":52.0,"excluded_bssid":null,"excluded_aps":0}

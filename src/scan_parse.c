@@ -266,6 +266,23 @@ static int same_block(const unsigned char a[6], const unsigned char b[6])
     return memcmp(a + 1, b + 1, 4) == 0 && (a[5] & 0xF0) == (b[5] & 0xF0);
 }
 
+int scan_parse_bssid(const char *bssid, unsigned char out[6])
+{
+    return parse_mac(bssid, out);
+}
+
+int scan_block_equal(const unsigned char a[6], const unsigned char b[6])
+{
+    return same_block(a, b);
+}
+
+int scan_same_block(const char *bssid_a, const char *bssid_b)
+{
+    unsigned char a[6], b[6];
+
+    return parse_mac(bssid_a, a) && parse_mac(bssid_b, b) && same_block(a, b);
+}
+
 unsigned scan_router_flags(const scan_result_t *e, const link_info_t *link)
 {
     unsigned char a[6], b[6];

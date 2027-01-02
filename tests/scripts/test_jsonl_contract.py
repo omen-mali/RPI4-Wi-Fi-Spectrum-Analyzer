@@ -462,7 +462,7 @@ class JsonlContractTest(unittest.TestCase):
                                            "escaped-cycle.jsonl", "model-cycle.jsonl",
                                            "pi-model2.jsonl", "pick-cycles.jsonl"])
         cycles = whole_cycles(EVENTS["pick-cycles.jsonl"])
-        self.assertEqual(sorted(cycles), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sorted(cycles), [1, 2, 3, 4, 5, 6, 7])
         rescore = load_all(glob.glob(os.path.join(ROOT, "tests", "fixtures", "rescore", "*.jsonl")))
         checked = sorted(name for name, events in rescore.items()
                          if {e["schema"] for e in events} == {2})

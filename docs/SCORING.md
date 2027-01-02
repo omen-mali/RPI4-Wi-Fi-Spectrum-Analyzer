@@ -259,3 +259,6 @@ and on `tests/fixtures/jsonl/pick-cycles.jsonl` ([usage](../README.md#re-scoring
 What the score measures, the model's steps and the pick rules change only in a major release
 ([Versioning](../README.md#versioning)). A minor release may change a value under
 [Constants](#constants), with a `Changed` entry in the changelog and a new column there.
+
+The UI repeats the formula and the pick rules, and its check against `dev` compares only the
+schema. Update the UI with any change to them (its README, "Analyzer versions").

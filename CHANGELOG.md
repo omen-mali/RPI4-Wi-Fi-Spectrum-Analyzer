@@ -8,10 +8,13 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+## [3.0.0] - 2027-01-01
+
 ### Added
 - An AP on 5845, 5865 or 5885 MHz has `ch` 169, 173 or 177, where it had 0. No country allows
   these channels, so they are never recommended.
-- `-j` `start` and `channel` events carry the parts of each score, so a reader can rebuild it
+- `-j` `start` and `channel` events carry the parts of each score, and `analysis` the width and
+  the radar channel of the 5 GHz recommendation, so a reader can rebuild both
   (`docs/JSON-OUTPUT.md`). `docs/jsonl.schema-1.json` keeps schema 1 for 2.x captures.
 - `scripts/rescore.sh` re-scores a `-j` capture's cycles with the analyzer's scoring and prints
   them beside the capture's own scores, so a 2.x capture shows model 1 beside model 2.
@@ -160,7 +163,8 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.1...v3.0.0
 [2.1.1]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...v2.0.0

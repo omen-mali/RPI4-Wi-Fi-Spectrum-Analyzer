@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(wifi_spectrum_analyzer
-    VERSION   2.1.1
+    VERSION   3.0.0
     LANGUAGES C
     DESCRIPTION "QNX RTOS Wi-Fi Spectrum Analyzer for Raspberry Pi 4"
 )

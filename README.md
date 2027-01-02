@@ -14,6 +14,8 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- channel_analyzer.c   Scores channels, picks optimal (SCHED_RR thread)
   |     |
+  |     +-- score_model.c  Radios -> each channel's load -> score
+  |     |
   |     +-- regdomain.c    Country (-c, default CA) -> legal channels
   |
   +-- thread_manager.c     POSIX thread creation with RT scheduling attributes
@@ -29,6 +31,7 @@ The scanner hands each scan to the analyzer through a shared `scan_buffer_t`, gu
 priority-inheriting mutex and a condition variable.
 
 Why it's built this way (schedule, logger, priorities, tests and CI) is in [docs/DESIGN.md](docs/DESIGN.md).
+How a channel is scored and picked is in [docs/SCORING.md](docs/SCORING.md).
 
 ## Prerequisites
 
@@ -179,7 +182,7 @@ of its JSON output closes the pipe.
 | `SCAN_RESULTS reply is ... near wpa_supplicant's 4096-byte cap` | The reply nearly filled the analyzer's 4096-byte buffer (about 50-60 APs), so the AP list is probably cut short (#12). |
 | `wpa_ctrl_request('SCAN_RESULTS') timed out` on every cycle | Too many APs nearby for QNX's socket limit ([threshold and workaround](docs/QNX-TARGET.md#wpa_supplicant)). |
 | `could not load library libwpactrl-2.11.so.1` | Linked dynamically and the `.so` isn't on the target, or the binary was started directly instead of through `~/bin/wifi-analyzer`. Rerun `scripts/deploy.sh`. |
-| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that. With `-j` or `-J` allow at least 1 s more for the AP width requests. |
+| `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 4.6 s (about 5.1 s without `country=`), so keep the period well above that, with at least 1 s more for the AP width requests. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. If it's already there, the live copy is stale: `sudo touch /boot/wpa_supplicant.conf`, then reboot ([why](docs/QNX-TARGET.md#boot-files-are-copied-only-when-newer)). |
 
 ## Testing and CI
@@ -196,10 +199,23 @@ scripts/host-test.sh clang asan      # [gcc|clang] [asan|tsan|none]
 python3 -m unittest discover -s tests/scripts   # the Python scripts, and the shell scripts against stubs
 ```
 
-On Linux the build runs natively and needs cmake, ninja and the compiler. On macOS the script re-runs
-itself in the linux/amd64 build image (`docker/Containerfile`, without the SDP). `tsan` needs native
-x86-64 Linux, so on a Mac leave it to the hosted CI ([why](docs/DESIGN.md#testing)). Each compiler and
-sanitizer pair builds in `build/host-<cc>-<san>/`.
+On Linux the build runs natively and needs cmake, ninja, the compiler and python3. On macOS the
+script re-runs itself in the linux/amd64 build image (`docker/Containerfile`, without the SDP). `tsan`
+needs native x86-64 Linux, so on a Mac leave it to the hosted CI ([why](docs/DESIGN.md#testing)).
+Each compiler and sanitizer pair builds in `build/host-<cc>-<san>/`.
+
+### Re-scoring a capture
+
+```bash
+scripts/rescore.sh tests/fixtures/jsonl/pi-widths.jsonl   # [--country CC] capture.jsonl
+```
+
+It runs each whole cycle of a `-j` capture through the analyzer's scoring (`tests/tools/rescore.c`)
+and prints the capture's values beside the re-scored ones: each channel's score, its parts and its
+`wide` score, each band's best channel, and a `pick` line (the 5 GHz width, whether it was assumed,
+the radar state and the radar pick). A schema 1 capture shows model 1 beside model 2. The exit
+status is 1 when no cycle is whole, or when a schema 2 capture doesn't reproduce itself. Like
+`host-test.sh`, it runs in the build image on macOS.
 
 ### Hosted CI (GitHub Actions)
 
@@ -262,6 +278,7 @@ upgrading asks of you, not how big the change was. What it protects:
 
 - the app's options, defaults, regulatory tables and log line format
 - the [`-j` event format](docs/JSON-OUTPUT.md#changes)
+- what the [channel score](docs/SCORING.md#changes) measures, and the pick's rules
 - the documented scripts: their names, options, `local.env` keys and release asset names
 - what the target needs: QNX version, `/boot` settings, root abilities
 
@@ -334,15 +351,18 @@ committing it.
 ├── docs/
 │   ├── DESIGN.md                     Why it's built this way
 │   ├── JSON-OUTPUT.md                The -j event format (the contract with UIs)
+│   ├── jsonl.schema-1.json           Schema 1, the -j format of 2.x, for older captures
 │   ├── jsonl.schema.json             The -j format as JSON Schema
 │   ├── PLATFORM.md                   Hardware, wpa_supplicant, QNX and Wi-Fi background
-│   └── QNX-TARGET.md                 Quirks of the QNX Quick Start image
+│   ├── QNX-TARGET.md                 Quirks of the QNX Quick Start image
+│   └── SCORING.md                    How a channel is scored and picked
 ├── LICENSE                           Apache License 2.0
 ├── NOTICE                            Copyright notice
 ├── scripts/
 │   ├── qnx-build.sh                  Cross-compile in the container
 │   ├── deploy.sh                     Copy binary (+ libwpactrl) and launcher to the Pi
 │   ├── host-test.sh                  Build and run the host unit tests
+│   ├── build-container.sh            The build image setup host-test.sh and rescore.sh share
 │   ├── ci-local.sh                   QNX build + Pi smoke run, posted as commit statuses
 │   ├── ci-thresholds.env             Smoke-run pass limits
 │   ├── local-env.sh                  Loads local.env, validates setup values
@@ -350,13 +370,18 @@ committing it.
 │   ├── measure-remote.sh             The capture itself, run on the Pi
 │   ├── analyze-timing.py             Timing statistics from analyzer logs
 │   ├── smoke-check.py                Pass/fail verdict for a smoke-run log
+│   ├── rescore.sh                    Re-score a -j capture (builds the tool, runs rescore.py)
+│   ├── rescore.py                    A capture's scores beside the analyzer's, per cycle
 │   └── anonymize.py                  Anonymize captures before committing them as fixtures
 │
 ├── include/
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
+│   ├── score_model.h                 Score model: radios, loads, score
+│   ├── channel_pick.h                Pick rules, each band's best channel
 │   ├── ap_ies.h                      AP width and load from BSS elements
+│   ├── width_cache.h                 Last AP widths, for scans that miss them
 │   ├── events.h                      JSON event lines for -j
 │   ├── regdomain.h                   Country -> legal channel tables
 │   ├── channel_table.h               Channel-centre tables, frequency lookup
@@ -369,7 +394,10 @@ committing it.
 │   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
+│   ├── score_model.c                 Radios, their load on a channel, the score
+│   ├── channel_pick.c                Pick rules, each band's best channel
 │   ├── ap_ies.c                      BSS reply elements to width, center, load
+│   ├── width_cache.c                 Reuse of recent AP widths
 │   ├── events.c                      JSON event lines for -j
 │   ├── regdomain.c                   Built-in CA / US / world tables
 │   ├── channel_table.c               Channel-centre tables, frequency lookup
@@ -378,7 +406,7 @@ committing it.
 │   ├── thread_manager.c              POSIX RT thread management
 │   └── logger.c                      Asynchronous ring-buffer logging
 │
-├── tests/                            Host unit tests, the fake libwpactrl, fixtures
+├── tests/                            Host unit tests, the fake libwpactrl, the re-score tool, fixtures
 └── README.md                         This file
 ```
 
@@ -396,7 +424,7 @@ committing it.
 
 ## Extending the Project
 
-- **Scoring with channel widths**: Score bonded channels by their combined interference. The widths are reported in `-j` already.
+- **Width recommendation**: Recommend a width, or a width and channel together, instead of matching the router's width (#46).
 - **On-device display**: Show channel use live with QNX Screen or ncurses. For a UI elsewhere, read the `-j` events.
 - **System log**: Send the log to QNX slogger2 instead of stderr, so it persists.
 - **Network or IPC interface**: Serve results from a QNX resource manager or a small HTTP server.

@@ -8,6 +8,33 @@ Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.txt`.
 
 ## [Unreleased]
 
+## [3.0.0] - 2027-01-01
+
+### Added
+- An AP on 5845, 5865 or 5885 MHz has `ch` 169, 173 or 177, where it had 0. No country allows
+  these channels, so they are never recommended.
+- `-j` `start` and `channel` events carry the parts of each score, and `analysis` the width and
+  the radar channel of the 5 GHz recommendation, so a reader can rebuild both
+  (`docs/JSON-OUTPUT.md`). `docs/jsonl.schema-1.json` keeps schema 1 for 2.x captures.
+- `scripts/rescore.sh` re-scores a `-j` capture's cycles with the analyzer's scoring and prints
+  them beside the capture's own scores, so a 2.x capture shows model 1 beside model 2.
+
+### Changed
+- **Breaking:** A channel's score counts each radio that reaches it by its signal there and by
+  whether the radio is on the channel, covers it with a wider width or only overlaps it. Scores
+  and recommended channels change, and no score is below 0. A score has no penalty: rules decide
+  instead. 2.4 GHz channels other than 1, 6 and 11 aren't recommended. The 5 GHz recommendation
+  is rated at the connected router's width (80 MHz when its width isn't seen, and narrower when no
+  channel can host it): a channel is as good as the worst channel of its block. A DFS (radar)
+  channel is recommended only when the router is on one or no other channel is left, and the best
+  radar channel is reported beside it. `best_5_score` is now that block score (the channel's new
+  `wide_score`), not the channel's own `score`. `-j` is schema 2.
+- The AP width requests are sent in every run, not only with `-j` or `-J` (and go on after `-J`'s
+  output fails), so a plain run spends that time too, up to about 1 s per cycle. When a cycle reads
+  no width for an AP, its last width and centre from at most 6 scans before are used, so a score
+  doesn't jump when the requests stop early. In `-j` such values fill `ap`'s `width` and `center`,
+  and no key marks them.
+
 ## [2.1.1] - 2026-12-18
 
 ### Fixed
@@ -136,7 +163,8 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.1...v3.0.0
 [2.1.1]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.1...v2.0.0

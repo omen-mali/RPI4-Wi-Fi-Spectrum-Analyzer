@@ -31,14 +31,14 @@
 
 typedef enum {
     BAND_2_4_GHZ = 0,  /**< 2.4 GHz ISM band (802.11b/g/n) (1-13) */
-    BAND_5_GHZ   = 1,  /**< 5 GHz UNII band (802.11a/n/ac) (36-165) */
+    BAND_5_GHZ   = 1,  /**< 5 GHz UNII band (802.11a/n/ac) (36-177) */
     BAND_DFS_GHZ = 2,  /**< 5 GHz DFS band (802.11a/n/ac) (52-144) */
     BAND_COUNT   = 3,
     BAND_UNKNOWN = 4   /**< a frequency that isn't a channel centre in channel_table.h */
 } wifi_band_t;
 
 #define MAX_CHANNELS_2_4GHZ    14
-#define MAX_CHANNELS_5GHZ      25
+#define MAX_CHANNELS_5GHZ      28
 #define MAX_CHANNELS_TOTAL     (MAX_CHANNELS_2_4GHZ + MAX_CHANNELS_5GHZ)
 
 typedef struct {
@@ -76,7 +76,7 @@ typedef struct {
     uint8_t  channel;               /**< From freq_mhz, 0 if unknown */
     int8_t   signal_dbm;
     wifi_band_t band;               /**< From freq_mhz */
-    ap_ies_t ies;                   /**< Zero until the scanner reads the elements */
+    ap_ies_t ies;                   /**< Zero where unknown. The width may be an earlier scan's */
 } scan_result_t;
 
 /** The longest wpa_state, INTERFACE_DISABLED, needs 19 bytes. */
@@ -115,16 +115,32 @@ typedef struct {
  * Channel Analysis Structures
  * ========================================================================= */
 
+/** Why a channel is held back from the recommendation. */
+typedef enum {
+    PICK_RULE_NONE       = 0,
+    PICK_RULE_RADAR      = 1,   /**< A 5 GHz DFS channel, or one whose block holds one */
+    PICK_RULE_NOT_1_6_11 = 2    /**< A 2.4 GHz channel other than 1, 6 and 11 */
+} pick_rule_t;
+
+#define WIDE_NONE (-1)
+
 typedef struct {
     uint8_t  channel_number;
     uint16_t freq_mhz;
     wifi_band_t band;
 
-    uint16_t ap_count;          /**< Without the connected AP's router */
+    uint16_t ap_count;          /**< Entries on the channel, without the connected AP's router */
     int8_t   avg_signal_dbm;
     int8_t   max_signal_dbm;
 
-    float    score;             /**< Higher is better (channel_analyzer.c) */
+    int32_t  score_tenths;      /**< Higher is better: what is ranked and printed */
+    int32_t  wide_tenths;       /**< The block's lowest score at width_5ghz, WIDE_NONE when the
+                                     channel can't host it. On 2.4 GHz the score */
+    uint8_t  pick_rule;         /**< pick_rule_t */
+
+    /** Radios in each group, and their weights' sum over SCORE_SPAN. */
+    uint16_t same_radios, cover_radios, overlap_radios;
+    uint32_t same_n, cover_n, overlap_n;
 } channel_metric_t;
 
 typedef struct {
@@ -133,8 +149,14 @@ typedef struct {
 
     uint8_t best_channel_2_4ghz;  /**< 0: no candidate */
     uint8_t best_channel_5ghz;    /**< 0: no candidate */
-    float   best_score_2_4ghz;
-    float   best_score_5ghz;
+    int32_t best_tenths_2_4ghz;
+    int32_t best_tenths_5ghz;     /**< The 5 GHz pick's wide_tenths */
+
+    uint16_t width_5ghz;          /**< The width the 5 GHz pick hosts: 20, 40, 80 or 160 */
+    uint8_t  width_5ghz_assumed;  /**< The matched width wasn't read from the router's radio */
+    uint8_t  radar_5ghz;          /**< Radar candidates could be picked */
+    uint8_t  radar_channel_5ghz;  /**< The best radar candidate, 0: none */
+    int32_t  radar_tenths_5ghz;
 } analysis_result_t;
 
 /* =========================================================================
@@ -238,6 +260,6 @@ typedef enum {
 #define LOGGER_WRITER_PRIORITY  11
 
 /** Schema number carried by every -j event (docs/JSON-OUTPUT.md). */
-#define EVENTS_SCHEMA           1
+#define EVENTS_SCHEMA           2
 
 #endif /* WIFI_SPECTRUM_CONFIG_H */

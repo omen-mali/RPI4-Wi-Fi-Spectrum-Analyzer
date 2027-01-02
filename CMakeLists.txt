@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(wifi_spectrum_analyzer
-    VERSION   2.1.1
+    VERSION   3.0.0
     LANGUAGES C
     DESCRIPTION "QNX RTOS Wi-Fi Spectrum Analyzer for Raspberry Pi 4"
 )
@@ -37,7 +37,10 @@ add_library(wsa_core STATIC
     src/wifi_scanner.c
     src/scan_parse.c
     src/channel_table.c
+    src/channel_pick.c
     src/ap_ies.c
+    src/score_model.c
+    src/width_cache.c
     src/schedule.c
     src/channel_analyzer.c
     src/events.c
@@ -56,7 +59,7 @@ target_compile_definitions(wsa_core PUBLIC
 # QNX has pthreads in libc, so this adds nothing there and -lpthread elsewhere.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-target_link_libraries(wsa_core PUBLIC Threads::Threads)
+target_link_libraries(wsa_core PUBLIC Threads::Threads m)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     # libwpactrl, from the SDP's "WPA2/WPA3/IEEE 802.1X Supplicant 2.11 for

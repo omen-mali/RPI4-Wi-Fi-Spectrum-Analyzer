@@ -48,6 +48,18 @@ static void test_us_allows_120(void)
     CHECK(regdomain_channel_allowed(regdomain_lookup("US", NULL), BAND_5_GHZ, 120));
 }
 
+static void test_regdomain_unii4_never_allowed(void)
+{
+    static const char *const codes[] = { "00", "CA", "US", "ZZ" };
+    static const uint8_t chans[] = { 169, 173, 177 };
+
+    for (size_t c = 0; c < 4; c++) {
+        for (size_t i = 0; i < 3; i++) {
+            CHECK(!regdomain_channel_allowed(regdomain_lookup(codes[c], NULL), BAND_5_GHZ, chans[i]));
+        }
+    }
+}
+
 int main(void)
 {
     RUN(test_lookup_exact);
@@ -55,5 +67,6 @@ int main(void)
     RUN(test_code_validation);
     RUN(test_ca_excludes_120_to_128);
     RUN(test_us_allows_120);
+    RUN(test_regdomain_unii4_never_allowed);
     return test_finish();
 }

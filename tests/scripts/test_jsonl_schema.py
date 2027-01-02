@@ -3,9 +3,13 @@
 import json
 import os
 import re
+import tempfile
 import unittest
 
-from jsonl_schema import DIALECT, SCHEMA_PATH, doc_table, key_table, load, schema_number
+from jsonl_schema import (DIALECT, SCHEMA_PATH, doc_table, frozen_problems, key_table, load,
+                          load_number, pick_release, schema_number)
+from test_jsonl_contract import made_up_next
+from test_jsonl_release import changed, drop, git_out, show, swap
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DOC = os.path.join(ROOT, "docs", "JSON-OUTPUT.md")
@@ -38,8 +42,8 @@ class SchemaTest(unittest.TestCase):
             "dropped.count": lambda s, d: props(d, "dropped",
                                                 count={"type": ["integer", "string"]}),
             "overrun.type": lambda s, d: props(d, "overrun", type={"const": "dropped"}),
-            "shutdown.schema": lambda s, d: props(d, "shutdown", schema={"const": 2}),
-            "start.schema": lambda s, d: props(d, "start", schema={"const": 2}),
+            "shutdown.schema": lambda s, d: props(d, "shutdown", schema={"const": 3}),
+            "start.schema": lambda s, d: props(d, "start", schema={"const": 3}),
             "link.rssi": lambda s, d: d["link"]["properties"].pop("rssi"),
             "oneOf": lambda s, d: s["oneOf"].pop(),
             "root.not": lambda s, d: s.update({"not": {}}),
@@ -60,6 +64,23 @@ class SchemaTest(unittest.TestCase):
                     load(json.dumps(change(f)))
                 self.assertIn(where, str(cm.exception))
 
+    def test_load_number(self):
+        three = made_up_next(load())
+        self.assertEqual(load_number(1), load(frozen_text(1)))
+        self.assertEqual(load_number(2), load())
+        self.assertEqual(load_number(1, three), load(frozen_text(1)))
+        self.assertIs(load_number(3, three), three)
+        with self.assertRaises(ValueError) as cm:
+            load_number(9)
+        self.assertIn("no schema 9", str(cm.exception))
+        self.assertIn("jsonl.schema-9.json", str(cm.exception))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "jsonl.schema-5.json"), "w", encoding="utf-8") as f:
+                f.write(frozen_text(1))
+            with self.assertRaises(ValueError) as cm:
+                load_number(5, three, directory=d)
+            self.assertIn("carries schema 1, not 5", str(cm.exception))
+
     def test_strict_json(self):
         cases = {"NaN": ('{"a": NaN}', "NaN is not JSON"),
                  "Infinity": ('{"a": -Infinity}', "-Infinity is not JSON"),
@@ -77,6 +98,56 @@ class SchemaTest(unittest.TestCase):
              "$defs": {"x": {"type": "object", "properties": props, "required": list(props),
                              "additionalProperties": True}}}
         self.assertEqual(key_table(load(json.dumps(s))), {"x": [("b", "int"), ("a", "str?")]})
+
+
+def frozen_text(n):
+    with open(os.path.join(ROOT, "docs", "jsonl.schema-%d.json" % n), encoding="utf-8") as f:
+        return f.read()
+
+
+class FrozenTest(unittest.TestCase):
+    def test_frozen_problems(self):
+        old = load()
+        cases = {
+            "link.rssi": lambda d: d["link"]["properties"].update(rssi={"type": "integer"}),
+            "ap.dbm": lambda d: d["ap"]["properties"].update(dbm={"type": ["integer", "null"]}),
+            "scan.ap_count": lambda d: drop(d, "scan", "ap_count"),
+            "ap.freq": lambda d: swap(d, "ap", "freq", "ch"),
+            "shutdown": lambda d: d.pop("shutdown"),
+        }
+        for label, f in cases.items():
+            with self.subTest(label):
+                problems = frozen_problems(old, changed(f))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(label, problems[0])
+
+        for label, f in (("ap.width", lambda d: d["ap"]["required"].append("width")),
+                         ("ap.dbm", lambda d: d["ap"]["required"].remove("dbm"))):
+            with self.subTest(label):
+                problems = frozen_problems(old, changed(f))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(label, problems[0])
+
+        def added(required):
+            def f(d):
+                d["ap"]["properties"]["future"] = {"type": ["integer", "null"]}
+                if required:
+                    d["ap"]["required"].append("future")
+            return f
+
+        for required in (False, True):
+            with self.subTest(required=required):
+                self.assertEqual(frozen_problems(old, changed(added(required))), [])
+
+    def test_frozen_file_is_the_last_2x_schema(self):
+        try:
+            tag = pick_release(git_out("tag", "-l", "v2.*").split(), set())
+        except LookupError as e:
+            self.fail(str(e))
+        self.assertEqual(frozen_text(1), show(tag, "docs/jsonl.schema.json"), tag)
+
+    def test_frozen_against_current(self):
+        self.assertEqual(frozen_problems(load(frozen_text(1)), load()), [])
 
 
 def md(*rows, header=("| type | keys |", "| --- | --- |")):

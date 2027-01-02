@@ -28,7 +28,7 @@ static atomic_int sink_error_calls;
 static atomic_int sink_error_errno;
 static void on_sink_error(int err);
 
-#define DROPPED_KEY "{\"schema\":1,\"type\":\"dropped\",\"count\":"
+#define DROPPED_KEY "{\"schema\":2,\"type\":\"dropped\",\"count\":"
 
 static char sink_buf_[1024 * 1024];
 

@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wifi-analyzer -j events",
+  "oneOf": [
+    {"$ref": "#/$defs/start"},
+    {"$ref": "#/$defs/scan"},
+    {"$ref": "#/$defs/ap"},
+    {"$ref": "#/$defs/link"},
+    {"$ref": "#/$defs/channel"},
+    {"$ref": "#/$defs/analysis"},
+    {"$ref": "#/$defs/scan_failed"},
+    {"$ref": "#/$defs/overrun"},
+    {"$ref": "#/$defs/dropped"},
+    {"$ref": "#/$defs/shutdown"}
+  ],
+  "$defs": {
+    "start": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "start"},
+        "version": {"type": "string"},
+        "iface": {"type": "string"},
+        "country": {"type": "string"},
+        "radio_country": {"type": ["string", "null"]},
+        "period_ms": {"type": "integer"},
+        "wake_tolerance_ns": {"type": "integer"}
+      },
+      "required": [
+        "schema", "type", "version", "iface", "country", "radio_country", "period_ms",
+        "wake_tolerance_ns"
+      ],
+      "additionalProperties": true
+    },
+    "scan": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "scan"},
+        "cycle": {"type": "integer"},
+        "mono_ms": {"type": "integer"},
+        "scan_ms": {"type": "integer"},
+        "ap_count": {"type": "integer"},
+        "truncated": {"type": "boolean"}
+      },
+      "required": [
+        "schema", "type", "cycle", "mono_ms", "scan_ms", "ap_count", "truncated"
+      ],
+      "additionalProperties": true
+    },
+    "ap": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "ap"},
+        "cycle": {"type": "integer"},
+        "bssid": {"type": "string"},
+        "ssid": {"type": "string"},
+        "freq": {"type": "integer"},
+        "ch": {"type": "integer"},
+        "band": {"enum": ["2.4", "5"]},
+        "dbm": {"type": "integer"},
+        "own": {"type": "boolean"},
+        "same_radio": {"type": "boolean"},
+        "same_router": {"type": "boolean"},
+        "width": {"type": ["integer", "null"]},
+        "center": {"type": ["integer", "null"]},
+        "stations": {"type": ["integer", "null"]},
+        "utilization": {"type": ["integer", "null"]}
+      },
+      "required": [
+        "schema", "type", "cycle", "bssid", "ssid", "freq", "ch", "band", "dbm", "own",
+        "same_radio", "same_router"
+      ],
+      "additionalProperties": true
+    },
+    "link": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "link"},
+        "cycle": {"type": "integer"},
+        "connected": {"type": "boolean"},
+        "wpa_state": {"type": "string"},
+        "bssid": {"type": ["string", "null"]},
+        "ssid": {"type": ["string", "null"]},
+        "freq": {"type": ["integer", "null"]},
+        "rssi": {"type": ["integer", "null"]},
+        "linkspeed": {"type": ["integer", "null"]}
+      },
+      "required": [
+        "schema", "type", "cycle", "connected", "wpa_state", "bssid", "ssid", "freq", "rssi",
+        "linkspeed"
+      ],
+      "additionalProperties": true
+    },
+    "channel": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "channel"},
+        "cycle": {"type": "integer"},
+        "ch": {"type": "integer"},
+        "freq": {"type": "integer"},
+        "band": {"enum": ["2.4", "5"]},
+        "aps": {"type": "integer"},
+        "avg_dbm": {"type": ["integer", "null"]},
+        "max_dbm": {"type": ["integer", "null"]},
+        "score": {"type": "number"}
+      },
+      "required": [
+        "schema", "type", "cycle", "ch", "freq", "band", "aps", "avg_dbm", "max_dbm", "score"
+      ],
+      "additionalProperties": true
+    },
+    "analysis": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "analysis"},
+        "cycle": {"type": "integer"},
+        "best_24_ch": {"type": ["integer", "null"]},
+        "best_24_score": {"type": ["number", "null"]},
+        "best_5_ch": {"type": ["integer", "null"]},
+        "best_5_score": {"type": ["number", "null"]},
+        "excluded_bssid": {"type": ["string", "null"]},
+        "excluded_aps": {"type": "integer"}
+      },
+      "required": [
+        "schema", "type", "cycle", "best_24_ch", "best_24_score", "best_5_ch", "best_5_score",
+        "excluded_bssid", "excluded_aps"
+      ],
+      "additionalProperties": true
+    },
+    "scan_failed": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "scan_failed"},
+        "cycle": {"type": "integer"},
+        "reason": {"type": "string"}
+      },
+      "required": [
+        "schema", "type", "cycle", "reason"
+      ],
+      "additionalProperties": true
+    },
+    "overrun": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "overrun"},
+        "skipped": {"type": "integer"},
+        "total": {"type": "integer"}
+      },
+      "required": [
+        "schema", "type", "skipped", "total"
+      ],
+      "additionalProperties": true
+    },
+    "dropped": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "dropped"},
+        "count": {"type": "integer"}
+      },
+      "required": [
+        "schema", "type", "count"
+      ],
+      "additionalProperties": true
+    },
+    "shutdown": {
+      "type": "object",
+      "properties": {
+        "schema": {"const": 1},
+        "type": {"const": "shutdown"},
+        "exit_code": {"type": "integer"}
+      },
+      "required": [
+        "schema", "type", "exit_code"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

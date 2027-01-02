@@ -470,10 +470,10 @@ class ToolTest(unittest.TestCase):
     def test_pick_cycles_reproduce(self):
         _, results = self.rescored("pick-cycles.jsonl")
         self.assertEqual([(r["cycle"], r["differences"]) for r in results],
-                         [(n, []) for n in range(1, 7)])
+                         [(n, []) for n in range(1, 8)])
         r = run_script(self, golden("pick-cycles.jsonl"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        for n in range(1, 7):
+        for n in range(1, 8):
             self.assertIn("cycle %d: reproduced" % n, r.stdout)
         self.assertIn("pick 5    capture 80 1 0 52 100.0  rescored 80 1 0 52 100.0", r.stdout)
 

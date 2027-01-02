@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char text_[64 * 1024];
+static char text_[128 * 1024];
 
 /** The whole of file @p path (or @p f when path is NULL) as a string. */
 static const char *slurp(const char *path, FILE *f)
@@ -31,6 +31,7 @@ static const char *slurp(const char *path, FILE *f)
             rewind(in);
         }
         n = fread(text_, 1, sizeof(text_) - 1, in);
+        CHECK(n < sizeof(text_) - 1);
         if (path) {
             fclose(in);
         }
@@ -469,6 +470,11 @@ static void test_pick_cycles_match_golden(void)
     add_ap(s, "02:00:00:00:01:10", 5200, -60);
     emit_pick_cycle(s);
 
+    s = pick_scan(7, 5260);
+    add_wide_ap(s, ROUTER, 5260, -45, 80, 5290);
+    add_ap(s, "02:00:00:00:01:10", 5180, -60);
+    emit_pick_cycle(s);
+
     (void)log_capture_end();
     const char *out = slurp(NULL, sink);
 
@@ -506,6 +512,12 @@ static void test_pick_cycles_match_golden(void)
     CHECK(strstr(channel_line(out, 6, 40), "\"wide_score\":58.3}") != NULL);
     CHECK(strstr(channel_line(out, 6, 116), "\"wide_score\":null}") != NULL);
     CHECK(strstr(channel_line(out, 6, 165), "\"wide_score\":null}") != NULL);
+
+    /* 52-64 and 149-161 tie at 100.0 with radar allowed: the block without radar wins. */
+    CHECK(strstr(analysis_line(out, 7), "\"best_5_ch\":149,\"best_5_score\":100.0,") != NULL);
+    CHECK(strstr(analysis_line(out, 7),
+                 "\"radar_5\":true,\"best_5_radar_ch\":52,\"best_5_radar_score\":100.0}")
+          != NULL);
     check_golden(without_version(out), "pick-cycles.jsonl");
     fclose(sink);
 }
